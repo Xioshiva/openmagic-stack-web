@@ -55,6 +55,15 @@ const keyword = k => typeof k === 'string'
   ? k.replace(/_/g, ' ')
   : Object.entries(k).map(([n, v]) => (typeof v === 'string' ? `${n} ${v}` : n)).join('')
 
+/** "Hexproof", "Skip step: draw": what is different for a player. Filters stay out of it. */
+function playerRule(r) {
+  const words = s => title(s.replace(/_/g, ' '))
+  if (typeof r === 'string') return words(r)
+  const [[name, v]] = Object.entries(r)
+  const more = Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? v.what ?? '' : v
+  return typeof more === 'object' || more === '' ? words(name) : `${words(name)}: ${String(more).replace(/_/g, ' ')}`
+}
+
 /** "Chosen: green, Elf", from what the engine tells about a card. */
 function chosen(c, names) {
   if (!c) return null
@@ -471,6 +480,7 @@ export class View {
       Object.entries({ ...colorNames, C: 'colorless' }).map(([s, name], i) => circle(p.mana[i], s, `Floating ${name} mana`)),
       p.poison ? circle(p.poison, 'poison', 'Poison counters, 10 lose the game') : null,
       Object.entries(p.counters ?? {}).filter(([kind]) => kind !== 'poison').map(([kind, n]) => circle(n, 'other', `${title(kind)} counters`)),
+      p.rules?.length ? circle('!', 'other', `Different for this player: ${p.rules.map(playerRule).join('; ')}`) : null,
       damage ? circle(damage, 'commander', 'Most damage from one commander, 21 lose the game') : null)
   }
 
@@ -665,6 +675,7 @@ export class View {
       card.tapped ? 'Tapped' : null,
       card.zone === 'battlefield' && card.sick && card.now.types.includes('creature') && !card.now.keywords.includes('haste') ? "Can't attack or use {T} yet" : null,
       attached.length ? `With ${attached.join(', ')}` : null,
+      card.exiled_by && this.find(card.exiled_by) ? `Exiled with ${this.nameOf(card.exiled_by)}` : null,
       this.hostOnTable(card) ? `On ${this.nameOf(card.attached_to)}` : null,
       ...this.state.view.combat.filter(a => a.blockers.includes(card.id)).map(a => `Blocks ${this.nameOf(a.attacker)}`),
     ].filter(Boolean)
