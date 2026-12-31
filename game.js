@@ -43,7 +43,9 @@ const find = (options, name) => options.find(o => o.choice === name)
  * the player skips the rest of that turn.
  */
 export function autoChoice(state, settings, skip) {
-  const { decision, view, seat } = state
+  const { decision, view } = state
+  // The player whose decision it is, also if somebody else makes it.
+  const seat = decision.acts_for ?? state.seat
   const { options } = decision
   const [kind, info] = kindOf(decision)
   const way = progress(view, skip)

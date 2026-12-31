@@ -274,6 +274,12 @@ export class View {
   }
 
   question() {
+    const { decision, names } = this.state
+    const plain = this.plainQuestion()
+    return decision.acts_for == null ? plain : `You decide for ${names[decision.acts_for]}: ${plain}`
+  }
+
+  plainQuestion() {
     const { view, decision, names } = this.state
     const [kind, info] = kindOf(decision)
     const name = id => this.nameOf(id)
@@ -328,6 +334,7 @@ export class View {
       case 'ring_bearer': return 'The Ring tempts you. Choose your Ring-bearer.'
       case 'venture': return info.enter ? 'Which dungeon do you enter?' : 'Which room do you go to?'
       case 'leave_tapped': return 'Choose which of these stay tapped.'
+      case 'save_it': return `What happens instead of destroying ${name(info.object)}?`
       case 'keep_legend': return 'Choose which legendary permanent to keep.'
       case 'attach_to': return `What does ${name(info.aura)} attach to?`
       case 'merge_on_top': return `Put ${name(info.spell)} on top of ${name(info.with)}? It goes under it if you say no.`
@@ -344,7 +351,8 @@ export class View {
       case 'attack_what': return `What does ${name(info.attacker)} attack?`
       case 'choose_mana': return 'Choose which mana to add.'
       case 'order_replacements': return 'Which effect changes the damage first?'
-      default: return title(kind)
+      // The engine words the rarer questions itself.
+      default: return this.table.withNames(decision.question.replace(/^For Player \d+: /, ''))
     }
   }
 
@@ -360,7 +368,8 @@ export class View {
 
   everyCard() {
     const { view } = this.state
-    return [...this.permanents(), ...view.hand, ...view.looking_at, ...view.exile, ...view.players.flatMap(p => [...p.graveyard, ...p.command])]
+    return [...this.permanents(), ...view.hand, ...view.looking_at, ...view.exile, ...view.sideboard ?? [],
+      ...view.players.flatMap(p => [...p.graveyard, ...p.command, ...p.companion ? [p.companion] : []])]
   }
   /** Everything on the table, with the permanents that are phased out. */
   permanents() {
@@ -507,12 +516,15 @@ export class View {
 
   /** Everything of one player. */
   area(seat) {
-    const { view, names } = this.state
+    const { view, names, decision } = this.state
     const mine = seat === view.viewer
     const p = view.players[seat]
     const parts = [this.counters(seat), this.info(seat), this.stack(seat), this.field(seat)]
     if (mine) {
-      const hand = h('div.hand', { 'aria-label': 'Your hand' }, view.hand.map(c => this.card(c)))
+      // Whoever decides for somebody else plays their cards.
+      const other = decision?.acts_for ?? null
+      const cards = other === null ? view.hand : view.looking_at.filter(c => c.zone === 'hand' && c.owner === other)
+      const hand = h('div.hand', { 'aria-label': other === null ? 'Your hand' : `The hand of ${names[other]}` }, cards.map(c => this.card(c)))
       // The prompt comes last, so that it knows which cards are already on the page.
       parts.push(this.prompt(), hand)
     }
@@ -554,6 +566,7 @@ export class View {
       this.pile('Graveyard', p.graveyard.length, p.graveyard, seat),
       this.pile('Exile', exile.length, exile, seat),
       p.command.length ? this.pile('Command', p.command.length, p.command, seat) : null,
+      p.companion ? this.pile('Companion', 1, [p.companion], seat) : null,
     ].filter(Boolean)
     const info = h('div.info', {}, avatar, piles)
     info.style.setProperty('--piles', piles.length - 1)
@@ -900,7 +913,7 @@ export class View {
     if (this.open) {
       const { seat, label } = this.open
       const p = view.players[seat]
-      const cards = { Graveyard: p.graveyard, Exile: view.exile.filter(c => c.owner === seat), Command: p.command }[label]
+      const cards = { Graveyard: p.graveyard, Exile: view.exile.filter(c => c.owner === seat), Command: p.command, Companion: p.companion ? [p.companion] : [] }[label]
       const close = () => { this.open = null; this.draw(this.table) }
       if (cards.length) found.push(box(`${label === 'Command' ? 'Command zone' : label} of ${names[seat]}`, [...cards].reverse().map(c => this.card(c)), close))
       else this.open = null
