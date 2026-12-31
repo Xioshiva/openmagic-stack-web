@@ -328,6 +328,7 @@ export class View {
       case 'leave_tapped': return 'Choose which of these stay tapped.'
       case 'keep_legend': return 'Choose which legendary permanent to keep.'
       case 'attach_to': return `What does ${name(info.aura)} attach to?`
+      case 'merge_on_top': return `Put ${name(info.spell)} on top of ${name(info.with)}? It goes under it if you say no.`
       case 'may': return `Use the optional effect of ${name(info.source)}? ${this.find(info.source)?.text ?? ''}`
       case 'pay_to_save': return `Pay ${info.cost} so that ${name(info.item)} is not countered?`
       case 'command_zone': return `Put ${name(info.object)} into the command zone instead of ${{ hand: 'your hand', library: 'your library', graveyard: 'your graveyard' }[info.to] ?? info.to}?`
