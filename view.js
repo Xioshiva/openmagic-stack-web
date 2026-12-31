@@ -284,6 +284,7 @@ export class View {
       case 'to_graveyard': return 'Choose cards to put into the graveyard.'
       case 'order_top': return 'Put cards back on top. The last one you pick ends up on top.'
       case 'choose_to_manifest': return 'Choose which card enters the battlefield face down. The other one goes to your graveyard.'
+      case 'leave_tapped': return 'Choose which of these stay tapped.'
       case 'keep_legend': return 'Choose which legendary permanent to keep.'
       case 'attach_to': return `What does ${name(info.aura)} attach to?`
       case 'may': return `Use the optional effect of ${name(info.source)}? ${this.find(info.source)?.text ?? ''}`
