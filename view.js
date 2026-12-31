@@ -271,6 +271,7 @@ export class View {
         const what = { color: 'a colour', creature_type: 'a creature type', land_type: 'a land type', card_type: 'a card type', name: 'a card name', player: 'a player', number: 'a number' }
         return `Choose ${what[info.topic] ?? 'one'} for ${name(info.source)}.`
       }
+      case 'proliferate': return 'Click what gets another counter of each kind that it has.'
       case 'choose_copy': return `What should ${name(info.object)} copy?`
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': return 'Click your creatures to attack.'
@@ -468,6 +469,7 @@ export class View {
     return h('div.counters', {},
       Object.entries({ ...colorNames, C: 'colorless' }).map(([s, name], i) => circle(p.mana[i], s, `Floating ${name} mana`)),
       p.poison ? circle(p.poison, 'poison', 'Poison counters, 10 lose the game') : null,
+      Object.entries(p.counters ?? {}).filter(([kind]) => kind !== 'poison').map(([kind, n]) => circle(n, 'other', `${title(kind)} counters`)),
       damage ? circle(damage, 'commander', 'Most damage from one commander, 21 lose the game') : null)
   }
 
