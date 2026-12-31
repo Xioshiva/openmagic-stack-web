@@ -318,7 +318,10 @@ export class View {
       case 'may': return `Use the optional effect of ${name(info.source)}? ${this.find(info.source)?.text ?? ''}`
       case 'pay_to_save': return `Pay ${info.cost} so that ${name(info.item)} is not countered?`
       case 'command_zone': return `Put ${name(info.object)} into the command zone instead of ${{ hand: 'your hand', library: 'your library', graveyard: 'your graveyard' }[info.to] ?? info.to}?`
-      case 'may_cast': return `Cast ${name(info.object)} now${info.free ? ' without paying for it' : ''}?`
+      case 'may_cast': {
+        const free = info.free ? ' without paying for it' : ''
+        return info.objects.length === 1 ? `Cast ${name(info.objects[0])} now${free}?` : `Which card do you cast now${free}?`
+      }
       case 'new_target': return `Choose a new target for ${name(info.item)} instead of ${this.targetName(info.old)}.`
       case 'attack_what': return `What does ${name(info.attacker)} attack?`
       case 'choose_mana': return 'Choose which mana to add.'
