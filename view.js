@@ -304,6 +304,7 @@ export class View {
         return info.moved != null ? `${what} do you move from ${name(info.object)} to ${name(info.moved)}?` : `${what} do you remove for ${name(info.source)}?`
       }
       case 'pick': return `Choose for ${name(info.source)}${info.left > 1 ? `, up to ${info.left} more` : ''}.`
+      case 'which_next': return `Which one is next for ${name(info.source)}?`
       case 'choose_pile': return `Which pile do you choose for ${name(info.source)}: ${info.piles.map(p => p.map(name).join(', ') || 'nothing').join('; or ')}?`
       case 'look': return `${name(info.source)} shows you these cards.`
       case 'search_too': return `Search a library as well for ${name(info.source)}?`
