@@ -108,7 +108,7 @@ function objectOf(option) {
   const [kind, v] = choiceOf(option)
   switch (kind) {
     case 'play_land': case 'cast': case 'object': return v
-    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': return v.object
+    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': case 'door': return v.object
     case 'attack': return v.attacker
     case 'block': return v.blocker
     case 'target': return v.object
@@ -307,6 +307,7 @@ export class View {
       case 'which_next': return `Which one is next for ${name(info.source)}?`
       case 'instead_of_draw': return 'You would draw a card. What do you do instead?'
       case 'choose_pile': return `Which pile do you choose for ${name(info.source)}: ${info.piles.map(p => p.map(name).join(', ') || 'nothing').join('; or ')}?`
+      case 'choose_door': return `Which door do you choose for ${name(info.source)}?`
       case 'look': return `${name(info.source)} shows you these cards.`
       case 'search_too': return `Search a library as well for ${name(info.source)}?`
       case 'choose_copy': return `What should ${name(info.object)} copy?`
@@ -361,7 +362,7 @@ export class View {
   }
   nameOf(id) {
     const card = this.find(id)
-    if (card) return card.now.name || this.secretName(card) || 'the face-down card'
+    if (card) return card.now.name || this.secretName(card) || (card.doors && this.front(card).name) || 'the face-down card'
     return this.state.view.stack.find(s => s.id === id)?.name ?? 'this card'
   }
   /** What a face-down card really is, if this player may know. */
@@ -370,6 +371,7 @@ export class View {
   }
   /** The name as it is written on the card. */
   shownName(card) {
+    if (card.doors) return card.doors.map(d => (d.unlocked ? d.name : `${d.name} (locked)`)).join(' // ')
     if (card.now.name) return card.now.name
     const secret = this.secretName(card)
     return secret ? `Face down: ${secret}` : 'Face down'
@@ -384,6 +386,7 @@ export class View {
 
   picture(card) {
     const own = this.definition(card.card)
+    if (card.doors) return this.looks.pictures.get(pictureKey(this.front(card)))
     // A copy of another card has that card's name and picture.
     if (own?.name !== card.now.name) return this.looks.pictures.get(card.now.name)
     const picture = this.looks.pictures.get(pictureKey(own))
@@ -400,7 +403,7 @@ export class View {
     const own = this.definition(card.card)
     if ((card.secret ?? null) !== null) return [this.definition(card.secret)]
     const front = this.front(card)
-    if (!front?.faces || own.name !== card.now.name) return []
+    if (!front?.faces || own.name !== card.now.name && !card.doors) return []
     // Of a card with two halves, the whole card has nothing but a name.
     return [front, ...front.faces].filter(f => f !== own && f.types?.length)
   }
@@ -702,6 +705,7 @@ export class View {
     const attached = this.state.view.battlefield.filter(c => c.attached_to === card.id).map(c => this.shownName(c))
     const facts = [
       card.commander ? 'Commander' : null,
+      ...(card.doors ?? []).filter(d => !d.unlocked).map(d => `Locked: ${d.name}`),
       this.state.view.players[card.now.controller]?.status?.ring_bearer === card.id ? 'Ring-bearer' : null,
       card.now.keywords.length ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
       ...Object.entries(card.counters).map(([k, n]) => `${n} ${k} counter${n === 1 ? '' : 's'}`),
