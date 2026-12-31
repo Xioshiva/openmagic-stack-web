@@ -293,6 +293,10 @@ export class View {
         return `Choose ${what[info.topic] ?? 'one'} for ${name(info.source)}.`
       }
       case 'proliferate': return 'Click what gets another counter of each kind that it has.'
+      case 'choose_counters': {
+        const what = decision.options.some(o => o.choice.number != null) ? 'How many counters' : 'Which counter'
+        return info.moved != null ? `${what} do you move from ${name(info.object)} to ${name(info.moved)}?` : `${what} do you remove for ${name(info.source)}?`
+      }
       case 'choose_copy': return `What should ${name(info.object)} copy?`
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': return 'Click your creatures to attack.'
