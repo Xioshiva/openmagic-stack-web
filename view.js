@@ -306,6 +306,7 @@ export class View {
       case 'pick': return `Choose for ${name(info.source)}${info.left > 1 ? `, up to ${info.left} more` : ''}.`
       case 'choose_pile': return `Which pile do you choose for ${name(info.source)}: ${info.piles.map(p => p.map(name).join(', ') || 'nothing').join('; or ')}?`
       case 'look': return `${name(info.source)} shows you these cards.`
+      case 'search_too': return `Search a library as well for ${name(info.source)}?`
       case 'choose_copy': return `What should ${name(info.object)} copy?`
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': return 'Click your creatures to attack.'
