@@ -340,6 +340,7 @@ export class View {
         return info.objects.length === 1 ? `Cast ${what} now${free}?` : `Which card do you cast now${free}?`
       }
       case 'new_target': return `Choose a new target for ${name(info.item)} instead of ${this.targetName(info.old)}.`
+      case 'form_bands': return 'Which creatures attack together as a band? Whoever blocks one of them blocks them all.'
       case 'attack_what': return `What does ${name(info.attacker)} attack?`
       case 'choose_mana': return 'Choose which mana to add.'
       case 'order_replacements': return 'Which effect changes the damage first?'
