@@ -73,6 +73,18 @@ function chosen(c, names) {
   return all.length ? `Chosen: ${all.join(', ')}` : null
 }
 
+const titles = { monarch: ['♛', 'The monarch'], initiative: ['⚑', 'Has the initiative'], citys_blessing: ['✦', "Has the city's blessing"] }
+
+/** The monarch, the Ring, speed and so on, as a sign and what it means. */
+function standing({ status = {}, room }, nameOf) {
+  const out = (status.titles ?? []).map(t => titles[t])
+  if (status.speed) out.push([`»${status.speed}`, `Speed ${status.speed}${status.speed === 4 ? ', the maximum' : ''}`])
+  if (status.temptations) out.push(['◯', `Tempted by the Ring: ${status.temptations}${status.ring_bearer ? `. Ring-bearer: ${nameOf(status.ring_bearer)}` : ''}`])
+  if (room) out.push(['▼', `In a dungeon: ${room.name}. ${room.text}`])
+  if (status.completed?.length) out.push([`▣${status.completed.length}`, `Completed dungeons: ${status.completed.length}`])
+  return out
+}
+
 function isLandOnly(card) {
   return card.now.types.includes('land') && !card.now.types.includes('creature')
 }
@@ -294,6 +306,8 @@ export class View {
       case 'to_graveyard': return 'Choose cards to put into the graveyard.'
       case 'order_top': return 'Put cards back on top. The last one you pick ends up on top.'
       case 'choose_to_manifest': return 'Choose which card enters the battlefield face down. The other one goes to your graveyard.'
+      case 'ring_bearer': return 'The Ring tempts you. Choose your Ring-bearer.'
+      case 'venture': return info.enter ? 'Which dungeon do you enter?' : 'Which room do you go to?'
       case 'leave_tapped': return 'Choose which of these stay tapped.'
       case 'keep_legend': return 'Choose which legendary permanent to keep.'
       case 'attach_to': return `What does ${name(info.aura)} attach to?`
@@ -480,6 +494,7 @@ export class View {
       Object.entries({ ...colorNames, C: 'colorless' }).map(([s, name], i) => circle(p.mana[i], s, `Floating ${name} mana`)),
       p.poison ? circle(p.poison, 'poison', 'Poison counters, 10 lose the game') : null,
       Object.entries(p.counters ?? {}).filter(([kind]) => kind !== 'poison').map(([kind, n]) => circle(n, 'other', `${title(kind)} counters`)),
+      ...standing(p, id => this.nameOf(id)).map(([sign, words]) => h('span.count', { 'data-color': 'other', title: words }, sign)),
       p.rules?.length ? circle('!', 'other', `Different for this player: ${p.rules.map(playerRule).join('; ')}`) : null,
       damage ? circle(damage, 'commander', 'Most damage from one commander, 21 lose the game') : null)
   }
@@ -668,6 +683,7 @@ export class View {
     const attached = this.state.view.battlefield.filter(c => c.attached_to === card.id).map(c => this.shownName(c))
     const facts = [
       card.commander ? 'Commander' : null,
+      this.state.view.players[card.now.controller]?.status?.ring_bearer === card.id ? 'Ring-bearer' : null,
       card.now.keywords.length ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
       ...Object.entries(card.counters).map(([k, n]) => `${n} ${k} counter${n === 1 ? '' : 's'}`),
       chosen(card.chosen, this.state.names),
@@ -770,7 +786,7 @@ export class View {
     const { table } = this
     const { view, names } = this.state
     const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
-    const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.bots[0] ? 'your turn' : names[view.active]}, ${phase}`)
+    const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.bots[0] ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
     const text = message => h('p', { role: 'status' }, turn, symbols(message))
     if (view.result) {
       const won = view.result.won
