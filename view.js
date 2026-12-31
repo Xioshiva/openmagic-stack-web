@@ -48,6 +48,7 @@ function stats(card) {
   const { power, toughness, types } = card.now
   if (types.includes('creature')) return `${power}/${toughness}`
   if (types.includes('planeswalker')) return card.counters.loyalty ? `♦ ${card.counters.loyalty}` : ''
+  if (types.includes('battle')) return card.counters.defense ? `⛨ ${card.counters.defense}` : ''
   return ''
 }
 
@@ -640,7 +641,7 @@ export class View {
     const mine = card.now.controller === view.viewer
     const away = this.phasedOut(card)
     const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', options && 'can-act', away && 'away']
-    const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty')
+    const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty' && k !== 'defense')
     const onTable = card.zone === 'battlefield'
     const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, away ? 'phased out' : null, card.damage ? `${card.damage} damage` : null]
     const el = h(`button.${classes.filter(Boolean).join('.')}`, {
@@ -727,6 +728,7 @@ export class View {
       attached.length ? `With ${attached.join(', ')}` : null,
       card.exiled_by && this.find(card.exiled_by) ? `Exiled with ${this.nameOf(card.exiled_by)}` : null,
       this.hostOnTable(card) ? `On ${this.nameOf(card.attached_to)}` : null,
+      Number.isInteger(card.protector) ? `Protected by ${this.state.names[card.protector]}` : null,
       ...this.state.view.combat.filter(a => a.blockers.includes(card.id)).map(a => `Blocks ${this.nameOf(a.attacker)}`),
     ].filter(Boolean)
     const list = facts.length ? h('ul', {}, facts.map(f => h('li', {}, symbols(f)))) : null
