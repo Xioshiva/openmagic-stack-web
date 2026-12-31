@@ -1,0 +1,249 @@
+// Runs one game through the engine's JSON messages (docs/SESSION.md).
+// Nothing here knows about the page, so another interface can reuse it.
+
+/** "priority" or {"pay_mana": {...}} both become [name, details]. */
+export function kindOf(decision) {
+  const k = decision.kind
+  return typeof k === 'string' ? [k, {}] : Object.entries(k)[0]
+}
+
+/** The same for a choice: "pass" or {"cast": 12}. */
+export function choiceOf(option) {
+  const c = option.choice
+  return typeof c === 'string' ? [c, null] : Object.entries(c)[0]
+}
+
+/** The steps of a turn, in order. */
+export const steps = [
+  'untap', 'upkeep', 'draw', 'precombat_main', 'begin_combat', 'declare_attackers', 'declare_blockers',
+  'first_strike_damage', 'combat_damage', 'end_combat', 'postcombat_main', 'end', 'cleanup',
+]
+
+/** Where the game is on the way to `skip`: "before", "there", or "past" it. */
+function progress(view, skip) {
+  if (skip?.turn !== view.turn) return 'past'
+  if (!skip.step) return 'before'
+  const left = steps.indexOf(skip.step) - steps.indexOf(view.step)
+  return left > 0 ? 'before' : left ? 'past' : 'there'
+}
+
+/** The creatures of this seat that attack or block. */
+export const fighters = (view, seat) => view.battlefield.filter(c =>
+  c.now.controller === seat && view.combat.some(a => a.attacker === c.id || a.blockers.includes(c.id)))
+
+const find = (options, name) => options.find(o => o.choice === name)
+
+/**
+ * The option to take without asking the player, or undefined to ask.
+ * The rules offer a decision at every step; most of them are not interesting.
+ *
+ * settings.stops: "useful" | "possible" | "always"
+ * settings.autoPay: let the engine pay mana costs, unless it costs life; "always" even then
+ * skip: {turn, step}, the step the player wants to go on to. Without `step`,
+ * the player skips the rest of that turn.
+ */
+export function autoChoice(state, settings, skip) {
+  const { decision, view, seat } = state
+  const { options } = decision
+  const [kind, info] = kindOf(decision)
+  const way = progress(view, skip)
+  const skipping = way === 'before'
+
+  if (kind === 'pay_mana') return settings.autoPay === 'always' || (settings.autoPay && !info.life) ? find(options, 'auto_pay') : undefined
+  if (kind === 'declare_attackers' && skipping) return find(options, 'done')
+  if (kind !== 'priority') {
+    return options.length === 1 && options[0].choice === 'done' ? options[0] : undefined
+  }
+
+  const pass = find(options, 'pass')
+  const canAct = options.some(o => !['pass', 'tap_for_mana'].includes(choiceOf(o)[0]))
+  const top = view.stack.at(-1)
+  const theirs = top && top.controller !== seat
+  if (skipping) return theirs && canAct ? undefined : pass
+  if (settings.stops === 'always' || way === 'there') return undefined
+  if (!canAct) return pass
+  if (settings.stops === 'possible') return undefined
+
+  if (top) return theirs ? undefined : pass
+  const useful = view.active === seat
+    ? ['precombat_main', 'declare_blockers', 'postcombat_main']
+    : ['declare_attackers', 'declare_blockers', 'end']
+  return useful.includes(view.step) ? undefined : pass
+}
+
+const wait = ms => new Promise(done => setTimeout(done, ms))
+
+/** A guest that takes longer than this for one decision is passed over, in milliseconds. */
+const patience = 300_000
+
+export class Table {
+  /**
+   * engine: the module from crates/wasm/build.sh, already initialised.
+   * setup: {format, seed, seats}, as in docs/SESSION.md. We look from seat 0.
+   * settings: see autoChoice, and `delay`, the pause after each visible event.
+   * onChange: called with this table after every change.
+   * guests: players from outside the engine, by seat, such as {1: guest}. Their seats
+   * need a built-in bot in `setup`, which decides whenever the guest has no answer.
+   * `guest.choose(update)` gets the update of its seat, with a decision to make, and
+   * resolves to {option, why, problem}: the index of an option or null, and texts for the log.
+   * `guest.close()`, if there is one, is called when the player leaves.
+   */
+  constructor(engine, setup, settings, onChange, guests = {}) {
+    this.setup = setup
+    this.game = new engine.GameSession(JSON.stringify(setup))
+    this.bots = setup.seats.map(s => Boolean(s.bot))
+    this.settings = settings
+    this.onChange = onChange
+    this.guests = guests
+    this.guestSeen = {}
+    /** Seat of the guest that everybody is waiting for, or null. */
+    this.thinking = null
+    this.log = []
+    this.seen = 0
+    this.error = null
+    this.skip = null
+    this.running = false
+    this.closed = false
+    this.ask({ type: 'look' })
+  }
+
+  /** True when the player has to decide now. */
+  get myTurnToChoose() {
+    return !this.running && !this.bots[0] && Boolean(this.state.decision)
+  }
+
+  /** Sends a request. Returns whether something worth showing happened. */
+  ask(request) {
+    const answer = JSON.parse(this.game.handle(0, JSON.stringify({ ...request, seen: this.seen })))
+    if (answer.type === 'error') {
+      this.error = answer.message
+      return false
+    }
+    this.error = null
+    this.state = answer
+    this.seen = answer.seen
+    const lines = answer.events.filter(e => e.text).map(e => this.withNames(e.text))
+    this.log.push(...lines)
+    return lines.length > 0
+  }
+
+  withNames(text) {
+    return text.replace(/Player (\d+)/g, (all, n) => this.state.names[n - 1] ?? all).replace(/ #\d+/g, '')
+  }
+
+  choose(option) {
+    if (!this.myTurnToChoose) return
+    const acts = kindOf(this.state.decision)[0] === 'priority' && option.choice !== 'pass'
+    if (acts || progress(this.state.view, this.skip) === 'there') this.skip = null
+    this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
+    return this.run()
+  }
+
+  /** The attacks that are left to declare. Empty when the player has to say what to attack. */
+  get attacks() {
+    if (!this.myTurnToChoose) return []
+    const all = this.state.decision.options.filter(o => o.choice.attack)
+    const goals = new Set(all.map(o => JSON.stringify(o.choice.attack.defender)))
+    return goals.size === 1 ? all : []
+  }
+
+  /** The engine ends the declaration when no attacker is left to add. */
+  attackWithAll() {
+    while (this.attacks.length) {
+      this.ask({ type: 'choose', revision: this.state.revision, option: this.attacks[0].index })
+      if (this.error) break
+    }
+    return this.run()
+  }
+
+  takeBack() {
+    if (!this.myTurnToChoose) return
+    this.ask({ type: 'take_back', revision: this.state.revision })
+    return this.run()
+  }
+
+  /** Passes until this step, or until the next turn. Stops for anything the player can answer. */
+  skipTo(step) {
+    if (!this.myTurnToChoose) return
+    this.skip = { turn: this.state.view.turn, step }
+    return this.run()
+  }
+
+  concede() {
+    this.ask({ type: 'concede' })
+    return this.run()
+  }
+
+  close() {
+    this.closed = true
+    for (const guest of Object.values(this.guests)) guest.close?.()
+  }
+
+  /** Lets the guest in this seat decide. Returns false if it has no answer. */
+  async askGuest(seat) {
+    const guest = this.guests[seat]
+    if (!guest) return false
+    const send = request => JSON.parse(this.game.handle(seat, JSON.stringify(request)))
+    const update = send({ type: 'look', seen: this.guestSeen[seat] ?? 0 })
+    this.guestSeen[seat] = update.seen
+    // Quick answers are not worth a word on the page.
+    const slow = setTimeout(() => {
+      if (this.closed) return
+      this.thinking = seat
+      this.onChange(this)
+    }, 200)
+    let late
+    let answer
+    try {
+      answer = await Promise.race([
+        guest.choose(update),
+        new Promise((_, fail) => { late = setTimeout(() => fail(new Error('It took too long.')), patience) }),
+      ])
+    } catch (e) {
+      answer = { problem: e.message }
+    } finally {
+      clearTimeout(slow)
+      clearTimeout(late)
+      this.thinking = null
+    }
+    if (this.closed) return true
+    const { option, why, problem } = answer ?? {}
+    const name = this.state.names[seat]
+    if (why && this.settings.reasons) this.log.push(`${name} thinks: ${why}`)
+    if (problem) this.log.push(`${name} did not decide, so the ${this.setup.seats[seat].bot} bot does. ${problem}`)
+    if (!Number.isInteger(option)) return false
+    const reply = send({ type: 'choose', revision: update.revision, option })
+    // Meanwhile the game may have gone on, for example because the player gave up.
+    return reply.type !== 'error' || ['stale', 'not_your_decision', 'game_over'].includes(reply.code)
+  }
+
+  /** Goes on until the player has to decide or the game is over. */
+  async run() {
+    if (this.running) return this.onChange(this)
+    this.running = true
+    try {
+      while (!this.closed) {
+        const seat = this.game.waitingFor()
+        if (seat === undefined) break
+        let visible
+        if (this.bots[seat]) {
+          if (!await this.askGuest(seat)) this.game.runBots(1)
+          if (this.closed) break
+          visible = this.ask({ type: 'look' })
+        } else {
+          const option = autoChoice(this.state, this.settings, this.skip)
+          if (!option) break
+          visible = this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
+          if (this.error) break
+        }
+        if (visible && this.settings.delay) {
+          this.onChange(this)
+          await wait(this.settings.delay)
+        }
+      }
+    } finally {
+      this.running = false
+    }
+    if (!this.closed) this.onChange(this)
+  }
+}

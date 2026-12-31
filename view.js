@@ -1,0 +1,926 @@
+// Draws a table (game.js) into the page. Replace this file to change the look.
+// The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
+// left, then for each player their piles, stack and rows of cards, details and log
+// on the right.
+import { choiceOf, fighters, kindOf, steps } from './game.js'
+import { icon } from './icons.js'
+
+/** h('div.card', {title: 'x'}, child, 'text'). Text is never read as HTML. */
+export function h(tag, props = {}, ...children) {
+  const [name, ...classes] = tag.split('.')
+  const el = document.createElement(name)
+  el.className = classes.join(' ')
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+    else if (k in el) el[k] = v
+    else el.setAttribute(k, v)
+  }
+  el.append(...children.flat().filter(c => c !== null && c !== undefined && c !== false))
+  return el
+}
+
+const colorNames = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' }
+const landColors = { Plains: 'W', Island: 'U', Swamp: 'B', Mountain: 'R', Forest: 'G' }
+const title = s => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
+
+/** Text with symbols such as {2}{G} drawn as small circles. */
+function symbols(text) {
+  const symbol = s => h('span.symbol', { 'data-color': s[0], title: colorNames[s] ?? s }, s)
+  // A cost stays together on one line.
+  return (text ?? '').split(/((?:\{[^}]+\})+)/).filter(Boolean).map(part =>
+    part[0] === '{' && part.endsWith('}') ? h('span.symbols', {}, part.slice(1, -1).split('}{').map(symbol)) : part)
+}
+
+function colorClass(card) {
+  const colors = card.now.types.includes('land')
+    ? card.now.subtypes.map(s => landColors[s]).filter(Boolean)
+    : card.now.colors
+  return colors.length === 1 ? colorNames[colors[0]] : colors.length ? 'gold' : 'grey'
+}
+
+function typeLine(card) {
+  const { supertypes, types, subtypes } = card.now
+  const left = [...supertypes, ...types].map(title).join(' ')
+  return (card.token ? 'Token ' : '') + left + (subtypes.length ? ` – ${subtypes.join(' ')}` : '')
+}
+
+function stats(card) {
+  const { power, toughness, types } = card.now
+  if (types.includes('creature')) return `${power}/${toughness}`
+  if (types.includes('planeswalker')) return card.counters.loyalty ? `♦ ${card.counters.loyalty}` : ''
+  return ''
+}
+
+const keyword = k => typeof k === 'string'
+  ? k.replace(/_/g, ' ')
+  : Object.entries(k).map(([n, v]) => (typeof v === 'string' ? `${n} ${v}` : n)).join('')
+
+/** "Chosen: green, Elf", from what the engine tells about a card. */
+function chosen(c, names) {
+  if (!c) return null
+  const { colors = [], creature_types = [], land_types = [], card_types = [], names: cards = [], players = [], words = [], number } = c
+  const all = [...colors.map(x => colorNames[x]), ...creature_types, ...land_types, ...card_types, ...cards, ...players.map(p => names[p]), ...words]
+  if (number !== undefined) all.push(number)
+  return all.length ? `Chosen: ${all.join(', ')}` : null
+}
+
+function isLandOnly(card) {
+  return card.now.types.includes('land') && !card.now.types.includes('creature')
+}
+
+const phases = [
+  ['Untap step', 'untap'], ['Upkeep step', 'upkeep'], ['Draw step', 'draw'], ['First main phase', 'precombat_main'],
+  ['Beginning of combat', 'begin_combat'], ['Attackers', 'declare_attackers'], ['Blockers', 'declare_blockers'],
+  ['Combat damage', 'combat_damage', 'first_strike_damage'], ['End of combat', 'end_combat'],
+  ['Second main phase', 'postcombat_main'], ['End step', 'end', 'cleanup'],
+]
+const counterColors = { '+1/+1': 'green', '-1/-1': 'red', charge: 'blue', loyalty: 'gold' }
+
+/** Id of the card an option is about, if any. */
+function objectOf(option) {
+  const [kind, v] = choiceOf(option)
+  switch (kind) {
+    case 'play_land': case 'cast': case 'object': return v
+    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': return v.object
+    case 'attack': return v.attacker
+    case 'block': return v.blocker
+    case 'target': return v.object
+  }
+}
+const playerOf = option => {
+  const [kind, v] = choiceOf(option)
+  return kind === 'player' ? v : kind === 'target' ? v.player : undefined
+}
+/** From this many options on, the player searches in a list. */
+const MANY = 30
+
+/** Cards have one picture per name. Tokens can share names, so they go by `id` if they have one. */
+export const pictureKey = card => (card.token ? `token ${card.id ?? card.name}` : card.name)
+
+export class View {
+  /**
+   * looks: {definition, pictures, credit}. `definition` finds the engine's
+   * definition for a card number, `pictures` is a Map from pictureKey to
+   * {url, artist}. Without a picture, a card is drawn as text.
+   */
+  constructor(root, { onLeave, onSave, looks }) {
+    this.root = root
+    this.looks = looks
+    this.onLeave = onLeave
+    this.onSave = onSave
+    this.previewId = null
+    this.logFollows = true
+    this.logTop = 0
+    this.menu = null
+    this.open = null
+    this.optionsOpen = false
+    this.lives = []
+    this.mouse = false
+    this.dragged = false
+    this.redrawArrows = () => this.drawArrows()
+    this.onResize = () => { if (this.table) this.fit(); this.drawArrows() }
+    addEventListener('resize', this.onResize)
+    addEventListener('scroll', this.redrawArrows)
+    this.onKey = e => {
+      if (e.key === 'Escape') return this.closeMenu()
+      if (e.key === 'Tab') this.mouse = false
+      // Whoever plays with the mouse means the main button, also after clicking a card.
+      const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
+      if (e.key !== ' ' || e.target.closest?.(busy)) return
+      e.preventDefault()
+      this.root.querySelector('.prompt .main')?.click()
+    }
+    addEventListener('keydown', this.onKey)
+    this.onOutside = e => {
+      this.mouse = true
+      if (!e.target.closest('.menu, .can-act')) this.closeMenu()
+    }
+    addEventListener('pointerdown', this.onOutside)
+    this.onClick = e => {
+      // The second click of a double click would hit whatever has moved to this place.
+      const last = this.lastClick
+      const byKey = !e.clientX && !e.clientY
+      const again = last && e.timeStamp - last.timeStamp < 350 && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < 6
+      if (again && !byKey && e.target.closest('.board, .phases, .window')) e.stopPropagation()
+      else this.lastClick = e
+    }
+    root.addEventListener('click', this.onClick, true)
+  }
+
+  destroy() {
+    removeEventListener('resize', this.onResize)
+    removeEventListener('scroll', this.redrawArrows)
+    removeEventListener('keydown', this.onKey)
+    removeEventListener('pointerdown', this.onOutside)
+    this.root.removeEventListener('click', this.onClick, true)
+  }
+
+  // ---- What the player can click ----
+
+  sortOptions() {
+    const { table } = this
+    this.byObject = new Map()
+    this.byPlayer = new Map()
+    this.plain = []
+    if (!table.myTurnToChoose) return
+    const add = (map, key, option) => map.set(key, [...(map.get(key) ?? []), option])
+    const [kind] = kindOf(this.state.decision)
+    for (const option of this.state.decision.options) {
+      // Tapping for mana early is only useful when paying by hand.
+      if (kind === 'priority' && table.settings.autoPay && option.choice.tap_for_mana) continue
+      if (objectOf(option) !== undefined) add(this.byObject, objectOf(option), option)
+      else if (playerOf(option) !== undefined) add(this.byPlayer, playerOf(option), option)
+      else this.plain.push(option)
+    }
+  }
+
+  /** What the engine says about a way to cast a card: {side, by, price...}. */
+  way(option) {
+    const [choice, value] = choiceOf(option)
+    if (choice !== 'cast' && choice !== 'cast_as') return undefined
+    const { object, way } = choice === 'cast' ? { object: value, way: 0 } : value
+    return this.state.view.casting.find(c => c.object === object && c.way === way)
+  }
+
+  /** Whether an option uses only a part of a card or has a special price, so nobody should pick it by accident. */
+  unusual(option) {
+    const way = this.way(option)
+    return Boolean(way ? way.by || way.side : option.choice.play_land_as)
+  }
+
+  /** Uses a card, which also closes the pile that the player was looking through. */
+  use(option) {
+    this.open = null
+    this.table.choose(option)
+  }
+
+  pick(options, element, ask = false) {
+    if (options.length === 1 && !ask && !this.unusual(options[0])) return this.use(options[0])
+    this.closeMenu()
+    const box = element.getBoundingClientRect()
+    this.menu = h('div.menu', { role: 'menu' }, options.map(o =>
+      h('button', { role: 'menuitem', onclick: () => { this.closeMenu(); this.use(o) } }, symbols(this.label(o)))))
+    document.body.append(this.menu)
+    const { offsetWidth: w, offsetHeight: height } = this.menu
+    this.menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - w - 8))}px`
+    this.menu.style.top = `${Math.max(8, box.top > height + 8 ? box.top - height - 4 : Math.min(box.bottom + 4, innerHeight - height - 8))}px`
+    this.menu.querySelector('button').focus()
+  }
+
+  closeMenu() {
+    this.menu?.remove()
+    this.menu = null
+  }
+
+  /** The engine's text for an option, or a better one where the view knows more. */
+  label(option) {
+    const [choice, value] = choiceOf(option)
+    const { view } = this.state
+    const [kind, info] = kindOf(this.state.decision)
+    if (choice === 'cast' || choice === 'cast_as') {
+      const { object, price, by, side, face_down } = this.way(option)
+      if (face_down) return `Cast ${this.nameOf(object)} face down: ${price}`
+      // One half of a card has a name of its own.
+      const name = side ? this.definition(this.find(object).card % 2 ** 28 + side * 2 ** 28).name : this.nameOf(object)
+      return `Cast ${name}${by ? ` with ${by}` : ''}: ${price}`
+    }
+    if (kind === 'choose_cost') return title(info.costs[value] ?? option.text)
+    if (choice === 'mode') return view.announcing?.body.modes[value]?.text || option.text
+    if (choice === 'pass') {
+      const top = view.stack.at(-1)
+      if (top) return `Let ${top.name} resolve`
+      if (view.active !== view.viewer) return 'Continue'
+      return { precombat_main: 'Go to combat', postcombat_main: 'End turn' }[view.step] ?? 'Continue'
+    }
+    if (choice === 'done') {
+      const mine = fighters(view, view.viewer).length
+      if (kind === 'declare_attackers') return mine ? `Attack with ${mine}` : 'No attack'
+      if (kind === 'choose_copy') return 'Copy nothing'
+      if (kind === 'search') return 'Take nothing'
+      if (kind === 'declare_blockers') return mine ? 'Confirm blocks' : 'No blocks'
+    }
+    if (choice === 'yes' && info?.cost) return `Pay ${info.cost}`
+    if (kind === 'command_zone') return choice === 'yes' ? 'To the command zone' : 'No'
+    if (kind === 'may_cast' && choice === 'yes') return info.free ? 'Cast it for free' : 'Cast it'
+    return this.table.withNames(option.text)
+  }
+
+  question() {
+    const { view, decision, names } = this.state
+    const [kind, info] = kindOf(decision)
+    const name = id => this.nameOf(id)
+    const spell = view.announcing?.name
+    const forSpell = spell ? ` for ${spell}` : ''
+    switch (kind) {
+      case 'mulligan': return info.taken ? `Keep this hand? Mulligans so far: ${info.taken}.` : 'Keep this hand?'
+      case 'priority': {
+        const top = view.stack.at(-1)
+        if (top && top.controller !== view.viewer) return `${names[top.controller]} is using ${top.name}. Respond?`
+        const hint = this.byObject.size ? 'Click a highlighted card to use it.' : 'You have nothing to use now.'
+        return `${view.active === view.viewer ? 'Your move.' : `${names[view.active]}'s turn.`} ${hint}`
+      }
+      case 'choose_mode': return `Choose a mode${forSpell}.`
+      case 'pay_extra': return `Also pay ${info.cost} (${info.name})${forSpell}?`
+      case 'choose_cost': return `Which cost do you pay${forSpell}?`
+      case 'pay_with': return `Choose what to use${forSpell}: ${info.cost}.`
+      case 'may_pay': return `Pay for ${name(info.source)}: ${info.cost}? ${this.find(info.source)?.text ?? ''}`
+      case 'choose_x': return `Choose X${forSpell}.`
+      case 'choose_target': return `Choose a target${forSpell || ` for ${name(info.source)}`}.`
+      case 'divide': return `How much goes to ${this.targetName(info.target)}? ${info.remaining} left.`
+      case 'choose': {
+        const what = { color: 'a colour', creature_type: 'a creature type', land_type: 'a land type', card_type: 'a card type', name: 'a card name', player: 'a player', number: 'a number' }
+        return `Choose ${what[info.topic] ?? 'one'} for ${name(info.source)}.`
+      }
+      case 'choose_copy': return `What should ${name(info.object)} copy?`
+      case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
+      case 'declare_attackers': return 'Click your creatures to attack.'
+      case 'declare_blockers': return 'Click your creatures to block.'
+      case 'assign_damage': return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
+      case 'order_triggers': return 'Which ability goes on the stack next? The last one resolves first.'
+      case 'discard': return 'Choose a card to discard.'
+      case 'sacrifice': return 'Choose a permanent to sacrifice.'
+      case 'search': return 'Choose a card from your library.'
+      case 'to_bottom': return 'Choose cards to put on the bottom of the library.'
+      case 'to_graveyard': return 'Choose cards to put into the graveyard.'
+      case 'order_top': return 'Put cards back on top. The last one you pick ends up on top.'
+      case 'choose_to_manifest': return 'Choose which card enters the battlefield face down. The other one goes to your graveyard.'
+      case 'keep_legend': return 'Choose which legendary permanent to keep.'
+      case 'attach_to': return `What does ${name(info.aura)} attach to?`
+      case 'may': return `Use the optional effect of ${name(info.source)}? ${this.find(info.source)?.text ?? ''}`
+      case 'pay_to_save': return `Pay ${info.cost} so that ${name(info.item)} is not countered?`
+      case 'command_zone': return `Put ${name(info.object)} into the command zone instead of ${{ hand: 'your hand', library: 'your library', graveyard: 'your graveyard' }[info.to] ?? info.to}?`
+      case 'may_cast': return `Cast ${name(info.object)} now${info.free ? ' without paying for it' : ''}?`
+      case 'new_target': return `Choose a new target for ${name(info.item)} instead of ${this.targetName(info.old)}.`
+      case 'attack_what': return `What does ${name(info.attacker)} attack?`
+      case 'choose_mana': return 'Choose which mana to add.'
+      case 'order_replacements': return 'Which effect changes the damage first?'
+      default: return title(kind)
+    }
+  }
+
+  showText(label, text) {
+    const box = h('section.window.alone', { 'aria-label': label },
+      h('header', {}, h('h2', {}, label), h('button.quiet', { onclick: () => box.remove(), 'aria-label': 'Close' }, '✕')),
+      h('textarea', { readOnly: true, rows: 16, value: text, onfocus: e => e.target.select() }))
+    this.root.append(box)
+    box.querySelector('textarea').focus()
+  }
+
+  // ---- Looking things up ----
+
+  everyCard() {
+    const { view } = this.state
+    return [...view.battlefield, ...view.hand, ...view.looking_at, ...view.exile, ...view.players.flatMap(p => [...p.graveyard, ...p.command])]
+  }
+  find(id) {
+    return this.everyCard().find(c => c.id === id)
+  }
+  nameOf(id) {
+    const card = this.find(id)
+    if (card) return card.now.name || this.secretName(card) || 'the face-down card'
+    return this.state.view.stack.find(s => s.id === id)?.name ?? 'this card'
+  }
+  /** What a face-down card really is, if this player may know. */
+  secretName(card) {
+    return (card.secret ?? null) === null ? undefined : this.definition(card.secret).name
+  }
+  /** The name as it is written on the card. */
+  shownName(card) {
+    if (card.now.name) return card.now.name
+    const secret = this.secretName(card)
+    return secret ? `Face down: ${secret}` : 'Face down'
+  }
+  targetName(t) {
+    return t.player !== undefined ? this.state.names[t.player] : this.nameOf(t.object)
+  }
+
+  definition(cardId) {
+    return this.looks.definition(cardId)
+  }
+
+  picture(card) {
+    const own = this.definition(card.card)
+    // A copy of another card has that card's name and picture.
+    if (own?.name !== card.now.name) return this.looks.pictures.get(card.now.name)
+    const picture = this.looks.pictures.get(pictureKey(own))
+    const turned = own !== this.front(card) && this.front(card).layout === 'flip'
+    return picture && turned ? { ...picture, turned } : picture
+  }
+
+  front(card) {
+    return this.definition(card.card % 2 ** 28)
+  }
+
+  /** The definitions of the other faces. A copy of another card shows none. */
+  otherFaces(card) {
+    const own = this.definition(card.card)
+    if ((card.secret ?? null) !== null) return [this.definition(card.secret)]
+    const front = this.front(card)
+    if (!front?.faces || own.name !== card.now.name) return []
+    // Of a card with two halves, the whole card has nothing but a name.
+    return [front, ...front.faces].filter(f => f !== own && f.types?.length)
+  }
+
+  /** A whole card as a picture. If it does not load, the card is drawn as text. */
+  image(picture) {
+    return h(`img${picture.turned ? '.turned' : ''}`, {
+      // Without `decoding`, pictures can flicker, because every change draws the page anew.
+      src: picture.url, alt: '', draggable: false, decoding: 'sync',
+      onerror: () => {
+        const before = this.looks.pictures.size
+        for (const [key, p] of this.looks.pictures) if (p.url === picture.url) this.looks.pictures.delete(key)
+        this.looks.failed = true
+        if (this.looks.pictures.size === before) return
+        this.drawSoon()
+      },
+    })
+  }
+
+  /** For changes that do not come from the game, such as new pictures. */
+  drawSoon() {
+    clearTimeout(this.redraw)
+    this.redraw = setTimeout(() => this.root.contains(this.preview) && !this.dragged && this.draw(this.table), 50)
+  }
+
+  // ---- Drawing ----
+
+  draw(table) {
+    this.table = table
+    this.state = table.state
+    this.closeMenu()
+    this.sortOptions()
+    const { view } = this.state
+    const me = view.viewer
+    const others = view.players.map(p => p.id).filter(id => id !== me)
+    // The log follows the game until the player scrolls it up.
+    const logTop = this.log?.scrollTop ?? 0
+    if (this.log && Math.abs(logTop - this.logTop) > 2) {
+      this.logFollows = this.log.scrollHeight - logTop - this.log.clientHeight < 40
+    }
+    const focus = document.activeElement?.dataset?.id
+
+    this.drawn = new Set()
+    const areas = others.map(id => this.area(id))
+    const mine = this.area(me)
+    this.preview = h('section.preview', { 'aria-label': 'Card details' })
+    this.log = this.messages()
+    this.arrows = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    this.arrows.classList.add('arrows')
+    this.root.replaceChildren(h('div.table', {},
+      this.phases(),
+      h('div.board', {}, h(`div.others${others.length > 1 ? '.many' : ''}`, {}, areas), mine),
+      h('aside', {}, this.preview, this.log, this.tools()),
+      this.windows(),
+      this.arrows))
+    this.lives = view.players.map(p => p.life)
+
+    for (const f of this.root.querySelectorAll('.field, .hand')) f.addEventListener('scroll', this.redrawArrows)
+    if (focus) this.root.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true })
+    this.showPreview(this.previewId)
+    this.log.scrollTop = this.logFollows ? this.log.scrollHeight : logTop
+    this.logTop = this.log.scrollTop
+    this.fit()
+    this.drawArrows()
+  }
+
+  /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
+  fit() {
+    const small = matchMedia('(max-width: 820px)').matches
+    for (const field of this.root.querySelectorAll('.field')) {
+      const rows = Math.max(2, field.querySelectorAll('.row').length)
+      let size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
+      const set = () => field.style.setProperty('--card-h', `${Math.floor(size)}px`)
+      set()
+      while (!small && size > 50 && field.scrollHeight > field.clientHeight + 1) { size *= 0.93; set() }
+    }
+    const overlap = (zone, side, start, end) => {
+      const cards = [...zone.children]
+      if (cards.length < 2) return
+      const room = zone[`client${side}`] - 12 - cards.at(-1)[`offset${side}`]
+      const each = cards[0][`offset${side}`]
+      const step = Math.min(start(each), room / (cards.length - 1))
+      cards.slice(1).forEach(c => { c.style[end] = `${step - each}px` })
+    }
+    for (const hand of this.root.querySelectorAll('.hand')) overlap(hand, 'Width', w => w + 6, 'marginLeft')
+    for (const stack of this.root.querySelectorAll('.stack')) overlap(stack, 'Height', x => x * 0.4, 'marginTop')
+  }
+
+  /** Everything of one player. */
+  area(seat) {
+    const { view, names } = this.state
+    const mine = seat === view.viewer
+    const p = view.players[seat]
+    const parts = [this.counters(seat), this.info(seat), this.stack(seat), this.field(seat)]
+    if (mine) {
+      const hand = h('div.hand', { 'aria-label': 'Your hand' }, view.hand.map(c => this.card(c)))
+      // The prompt comes last, so that it knows which cards are already on the page.
+      parts.push(this.prompt(), hand)
+    }
+    return h(`section.area${mine ? '.mine' : ''}${view.active === seat ? '.active' : ''}${p.lost ? '.lost' : ''}`, { 'aria-label': names[seat] }, parts)
+  }
+
+  /** Floating mana, poison and commander damage, as coloured circles. */
+  counters(seat) {
+    const { players } = this.state.view
+    const p = players[seat]
+    const circle = (n, color, title) => h(`span.count${n ? '' : '.none'}`, { 'data-color': color, title: `${title}: ${n}` }, n || '')
+    const damage = Math.max(0, ...players.flatMap(q => q.commanders.map(c => c.damage[seat] ?? 0)))
+    return h('div.counters', {},
+      Object.entries({ ...colorNames, C: 'colorless' }).map(([s, name], i) => circle(p.mana[i], s, `Floating ${name} mana`)),
+      p.poison ? circle(p.poison, 'poison', 'Poison counters, 10 lose the game') : null,
+      damage ? circle(damage, 'commander', 'Most damage from one commander, 21 lose the game') : null)
+  }
+
+  /** Name, life and the piles of cards. */
+  info(seat) {
+    const { view, names } = this.state
+    const p = view.players[seat]
+    const options = this.byPlayer.get(seat)
+    const before = this.lives[seat] ?? p.life
+    const flash = p.life > before ? '.gain' : p.life < before ? '.loss' : ''
+    const avatar = h(`${options ? 'button' : 'div'}.avatar.p${seat}${flash}${options ? '.can-act' : ''}`, {
+      'data-id': `p${seat}`, ...(options && { onclick: () => this.pick(options, avatar) }),
+    }, icon('person'), h('span.name', {}, names[seat]), h('strong.life', { title: 'Life' }, p.life))
+    const exile = view.exile.filter(c => c.owner === seat)
+    // Some cards let a player see the top of a library. Cards to choose from come in a window.
+    const [kind] = this.state.decision ? kindOf(this.state.decision) : []
+    const shown = view.looking_at.filter(c => c.zone === 'library' && c.owner === seat && (kind === 'priority' || !this.byObject.has(c.id)))
+    const piles = [
+      this.pile('Library', p.library_size, shown.slice(0, 1), seat),
+      h('div.hand-size', { title: `${p.hand_size} cards in hand` }, icon('hand'), p.hand_size),
+      this.pile('Graveyard', p.graveyard.length, p.graveyard, seat),
+      this.pile('Exile', exile.length, exile, seat),
+      p.command.length ? this.pile('Command', p.command.length, p.command, seat) : null,
+    ].filter(Boolean)
+    const info = h('div.info', {}, avatar, piles)
+    info.style.setProperty('--piles', piles.length - 1)
+    return info
+  }
+
+  /** A pile, lying on its side like in Cockatrice. Of a library, `cards` has only the top card, if somebody shows it. */
+  pile(label, count, cards, seat) {
+    const closed = label === 'Library'
+    const top = cards.at(-1)
+    const picture = top && this.picture(top)
+    const usable = cards.some(c => this.byObject.has(c.id))
+    const [kind] = this.state.decision ? kindOf(this.state.decision) : []
+    // In other decisions such cards are shown in a window of their own.
+    if (kind === 'priority') for (const c of cards) this.drawn.add(c.id)
+    const face = !count ? null : picture ? this.image(picture) : top ? h(`span.plain.${colorClass(top)}`, {}, top.now.name) : h('span.back')
+    const inside = [h('span.lying', {}, face), h('b', {}, count), h('small', {}, label)]
+    const onmouseenter = () => top && this.showPreview(top.id)
+    if (closed && !usable) return h('div.pile-zone', { title: `${label}: ${count} cards`, onmouseenter }, inside)
+    const single = closed || (label === 'Command' && count === 1)
+    const el = h(`button.pile-zone${usable ? '.can-act' : ''}`, {
+      title: closed ? 'Use the top card' : `Look at ${label.toLowerCase()}`, disabled: !count, 'data-id': single ? top.id : '',
+      onmouseenter,
+      onclick: () => {
+        if (single && usable) return this.pick(this.byObject.get(top.id), el)
+        this.open = { seat, label }
+        this.draw(this.table)
+      },
+    }, inside)
+    return el
+  }
+
+  /** Three rows, as in Cockatrice: lands at the player's edge, creatures in the middle of the table. */
+  field(seat) {
+    const { view } = this.state
+    const here = view.battlefield.filter(c => c.now.controller === seat && !this.hostOnTable(c))
+    const creatures = here.filter(c => c.now.types.includes('creature'))
+    const rest = here.filter(c => !c.now.types.includes('creature') && !isLandOnly(c))
+    const row = (name, cards) => (cards.length ? h(`div.row.${name}`, {}, cards) : null)
+    const rows = [
+      row('creatures', this.piles(creatures, 4)),
+      row('rest', this.piles(rest, 4)),
+      row('lands', this.piles(here.filter(isLandOnly), 2)),
+    ]
+    return h('div.field', {}, seat === view.viewer ? rows : rows.reverse())
+  }
+
+  /** Puts equal cards on piles of up to ten, from `least` cards on. */
+  piles(cards, least) {
+    const { view } = this.state
+    const equal = new Map()
+    for (const c of cards) {
+      const fights = view.combat.find(a => a.attacker === c.id || a.blockers.includes(c.id))
+      const key = view.battlefield.some(a => a.attached_to === c.id) ? c.id : JSON.stringify([
+        this.shownName(c), stats(c), c.now.keywords, c.counters, c.damage, c.tapped, c.sick && !isLandOnly(c),
+        fights ? [fights.attacker === c.id || fights.attacker, fights.blocked && fights.attacker] : null,
+      ])
+      equal.set(key, [...(equal.get(key) ?? []), c])
+    }
+    return [...equal.values()].flatMap(same => {
+      const drawn = same.map(c => this.withAttachments(c))
+      if (same.length < least) return drawn
+      return Array.from({ length: Math.ceil(drawn.length / 10) }, (_, i) => {
+        const pile = drawn.slice(i * 10, i * 10 + 10)
+        return h('div.pile', {}, pile, pile.length > 3 ? h('b', {}, pile.length) : null)
+      })
+    })
+  }
+
+  hostOnTable(card) {
+    return card.attached_to !== null && this.state.view.battlefield.some(c => c.id === card.attached_to)
+  }
+
+  /** Attached cards stick out from behind their host. */
+  withAttachments(card) {
+    const attached = this.state.view.battlefield.filter(c => c.attached_to === card.id)
+    if (!attached.length) return this.card(card)
+    return h('div.group', {}, attached.map(c => this.withAttachments(c)), this.card(card))
+  }
+
+  card(card) {
+    this.drawn.add(card.id)
+    const { view } = this.state
+    const options = this.byObject.get(card.id)
+    const attack = view.combat.find(a => a.attacker === card.id)
+    const blocks = view.combat.some(a => a.blockers.includes(card.id))
+    const picture = this.picture(card)
+    const mine = card.now.controller === view.viewer
+    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', options && 'can-act']
+    const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty')
+    const onTable = card.zone === 'battlefield'
+    const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, card.damage ? `${card.damage} damage` : null]
+    const el = h(`button.${classes.filter(Boolean).join('.')}`, {
+      'data-id': card.id,
+      'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...state].filter(Boolean).join(', '),
+      onclick: () => { if (this.dragged) return; this.showPreview(card.id); if (options) this.pick(options, el) },
+      oncontextmenu: e => { e.preventDefault(); this.showPreview(card.id); if (options) this.pick(options, el, true) },
+      onpointerdown: e => { this.dragged = false; if (card.zone === 'hand' && options) this.drag(e, el, options) },
+      onmouseenter: () => this.showPreview(card.id),
+      onfocus: () => this.showPreview(card.id),
+    },
+    picture ? [h('span.under', {}, card.now.name), this.image(picture)] : [
+      h('span.title', {}, h('span', {}, this.shownName(card)), h('span.cost', {}, symbols(card.mana_cost))),
+      h('span.type', {}, typeLine(card)),
+      h('span.text', {}, symbols(card.text)),
+    ],
+    counters.length ? h('span.marks', {}, counters.map(([k, n]) => h('i', { 'data-kind': counterColors[k] ?? 'grey', title: k }, n))) : null,
+    onTable && card.damage ? h('span.hurt', {}, `${card.damage} damage`) : null,
+    (onTable || !picture) && stats(card) ? h(`b.stats${onTable && this.changed(card) ? '.changed' : ''}`, {}, stats(card)) : null)
+    return el
+  }
+
+  /** Drag a card from the hand to the table to use it. */
+  drag(start, el, options) {
+    if (start.pointerType !== 'mouse' || start.button !== 0) return
+    const move = e => {
+      const [x, y] = [e.clientX - start.clientX, e.clientY - start.clientY]
+      if (!this.dragged && Math.hypot(x, y) < 8) return
+      this.dragged = true
+      el.classList.add('dragging')
+      el.style.translate = `${x}px ${y}px`
+    }
+    const stop = e => {
+      removeEventListener('pointermove', move)
+      removeEventListener('pointerup', stop)
+      removeEventListener('pointercancel', stop)
+      if (!this.dragged) return
+      el.classList.remove('dragging')
+      el.style.translate = ''
+      // The click event of this drag comes right after this.
+      setTimeout(() => { this.dragged = false })
+      if (e.type === 'pointerup' && el.isConnected && e.clientY < el.closest('.hand').getBoundingClientRect().top) this.pick(options, el)
+    }
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', stop)
+    addEventListener('pointercancel', stop)
+  }
+
+  /** Whether power or toughness differ from the printed card. */
+  changed(card) {
+    const own = this.definition(card.card)
+    return card.now.types.includes('creature') && (own?.power !== card.now.power || own?.toughness !== card.now.toughness)
+  }
+
+  /** id: a card, something on the stack, or "name:Shock" for a card from the log. */
+  showPreview(id) {
+    this.previewId = id
+    const card = id === null ? null : this.find(id)
+    if (!card) {
+      const item = this.stackItems().find(i => i.id === id)
+      const picture = item ? this.stackPicture(item) : this.looks.pictures.get(String(id).replace(/^name:/, ''))
+      const source = item && this.find(item.source)
+      this.preview.replaceChildren(...[
+        picture ? h('div.big.pic', {}, this.image(picture)) : null,
+        item ? h('p', {}, h('strong', {}, item.name), ` ${this.aims(item)}`) : null,
+        item && this.manner(item) ? h('p.small', {}, this.manner(item)) : null,
+        item && (item.text ?? source?.text) && !picture ? h('p.small', {}, symbols(item.text ?? source.text)) : null,
+        picture || item ? null : h('p.hint', {}, 'Point at a card to read it here.'),
+      ].filter(Boolean))
+      return
+    }
+    const attached = this.state.view.battlefield.filter(c => c.attached_to === card.id).map(c => this.shownName(c))
+    const facts = [
+      card.commander ? 'Commander' : null,
+      card.now.keywords.length ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
+      ...Object.entries(card.counters).map(([k, n]) => `${n} ${k} counter${n === 1 ? '' : 's'}`),
+      chosen(card.chosen, this.state.names),
+      card.damage ? `${card.damage} damage this turn` : null,
+      card.tapped ? 'Tapped' : null,
+      card.zone === 'battlefield' && card.sick && card.now.types.includes('creature') && !card.now.keywords.includes('haste') ? "Can't attack or use {T} yet" : null,
+      attached.length ? `With ${attached.join(', ')}` : null,
+      this.hostOnTable(card) ? `On ${this.nameOf(card.attached_to)}` : null,
+      ...this.state.view.combat.filter(a => a.blockers.includes(card.id)).map(a => `Blocks ${this.nameOf(a.attacker)}`),
+    ].filter(Boolean)
+    const list = facts.length ? h('ul', {}, facts.map(f => h('li', {}, symbols(f)))) : null
+    const picture = this.picture(card)
+    const others = this.otherFaces(card)
+    if (picture) {
+      const other = others.map(f => this.looks.pictures.get(pictureKey(f))).find(p => p && p.url !== picture.url)
+      this.preview.replaceChildren(h('div.big.pic', {}, this.image(picture)),
+        other ? h('div.other-side', {}, this.image(other), h('small', {}, 'Other side')) : '',
+        this.changed(card) ? h('p', {}, `Now ${stats(card)}`) : '', list ?? '')
+      return
+    }
+    this.preview.replaceChildren(h(`div.big.${colorClass(card)}`, {},
+      h('div.title', {}, h('strong', {}, this.shownName(card)), h('span.cost', {}, symbols(card.mana_cost))),
+      h('div.type', {}, typeLine(card)),
+      // The two halves of a card follow below, each with its own text.
+      others.length > 1 ? null : h('p', {}, symbols(card.text)),
+      list,
+      h('b.stats', {}, stats(card)),
+      others.map(f => h('div.face', {},
+        h('div.title', {}, h('strong', {}, f.name), h('span.cost', {}, symbols(f.cost))),
+        h('div.type', {}, [...f.types, ...f.subtypes ?? []].map(title).join(' '), (f.power ?? null) === null ? '' : `, ${f.power}/${f.toughness}`),
+        h('p', {}, symbols(f.text))))))
+  }
+
+  /** The picture of a spell, or of the permanent an ability comes from. */
+  stackPicture(item) {
+    const source = this.find(item.source)
+    if (source) return this.picture(source)
+    const own = item.card === null || item.card === undefined ? null : this.definition(item.card)
+    return this.looks.pictures.get(own ? pictureKey(own) : item.name)
+  }
+
+  /** The steps of the turn. A click goes on to that step, the last one to the next turn. */
+  phases() {
+    const { table } = this
+    const { view, decision } = this.state
+    const now = steps.indexOf(view.step)
+    const canGo = table.myTurnToChoose && kindOf(decision)[0] === 'priority'
+    const label = canGo ? name => `Go on to: ${name}` : name => name
+    return h('nav.phases', { 'aria-label': 'Steps of the turn' },
+      phases.map(([name, step, other]) => {
+        const active = view.step === step || view.step === other
+        const ahead = canGo && steps.indexOf(step) > now
+        return h(`button${active ? '.now' : ''}`, {
+          title: ahead ? label(name) : name, 'aria-label': ahead ? label(name) : name, disabled: !ahead,
+          ...(active && { 'aria-current': 'step' }), onclick: () => table.skipTo(step),
+        }, icon(step))
+      }),
+      h('button.next', { title: label('Next turn'), 'aria-label': label('Next turn'), disabled: !canGo, onclick: () => table.skipTo() }, icon('next')))
+  }
+
+  /** The stack from bottom to top, with what is being announced right now. */
+  stackItems() {
+    const { view } = this.state
+    return [...view.stack, ...(view.announcing ? [{ ...view.announcing, id: 'announcing', draft: true }] : [])]
+  }
+
+  aims(item) {
+    return item.targets.length ? `→ ${item.targets.map(t => this.targetName(t)).join(', ')}` : ''
+  }
+
+  /** How a spell was cast: "cast with flashback, kicker paid". */
+  manner({ card, cast }) {
+    if ((card ?? null) === null || !cast) return ''
+    const paid = cast.paid.filter(([, n]) => n).map(([name, n]) => `${name} paid${n > 1 ? ` ${n} times` : ''}`)
+    return title([cast.way && `cast with ${cast.way}`, ...paid].filter(Boolean).join(', '))
+  }
+
+  /** This player's spells and abilities on the stack. The numbers tell the order. */
+  stack(seat) {
+    const all = this.stackItems()
+    return h('div.stack', { 'aria-label': 'Stack', title: 'Stack: spells and abilities that wait to happen' }, all.map((s, i) => {
+      if (s.controller !== seat) return null
+      const options = this.byObject.get(s.id)
+      if (options) this.drawn.add(s.id)
+      const picture = this.stackPicture(s)
+      const ability = s.triggered || (s.kind && s.kind !== 'spell')
+      const el = h(`${options ? 'button' : 'div'}.item${options ? '.can-act' : ''}${picture ? '.pic' : ''}`, {
+        'data-id': s.id, title: [`${s.name} ${this.aims(s)}`, this.manner(s)].filter(Boolean).join('. '),
+        onmouseenter: () => this.showPreview(s.id), ...(options && { onclick: () => this.pick(options, el) }),
+      },
+      picture ? [h('span.under', {}, s.name), this.image(picture)] : h('span', {}, s.name),
+      all.length > 1 ? h('b', { title: 'Order in which these happen' }, all.length - i) : null,
+      ability || s.draft ? h('small', {}, s.draft ? 'Choosing…' : 'Ability') : null)
+      return el
+    }))
+  }
+
+  prompt() {
+    const { table } = this
+    const { view, names } = this.state
+    const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
+    const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.bots[0] ? 'your turn' : names[view.active]}, ${phase}`)
+    const text = message => h('p', { role: 'status' }, turn, symbols(message))
+    if (view.result) {
+      const won = view.result.won
+      const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.bots[0] ? 'You win!' : `${names[won]} wins.`
+      return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, 'New game')))
+    }
+    if (!table.myTurnToChoose) {
+      return h('div.prompt', {}, text(view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`))
+    }
+
+    const [kind] = kindOf(this.state.decision)
+    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice))
+    const buttons = this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
+      h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
+    if (table.attacks.length > 1) buttons.push(h('button.quiet', { onclick: () => table.attackWithAll() }, 'Attack with all'))
+    if (kind === 'priority' && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
+      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops when you can answer something, or have to block' }, 'Skip to next turn'))
+    }
+    if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
+    return h('div.prompt.asking', {}, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
+  }
+
+  /** For long lists, such as every card name: type a part and press Enter. */
+  searchField() {
+    const all = this.plain.map(o => [this.label(o), o])
+    const list = h('datalist', { id: 'choices' })
+    const find = text => {
+      const wanted = text.trim().toLowerCase()
+      const starts = all.filter(([l]) => l.toLowerCase().startsWith(wanted))
+      return starts.length ? starts : all.filter(([l]) => l.toLowerCase().includes(wanted))
+    }
+    const show = () => list.replaceChildren(...find(input.value).slice(0, 50).map(([value]) => h('option', { value })))
+    const take = e => {
+      e.preventDefault()
+      const found = input.value.trim() ? find(input.value) : []
+      const exact = found.find(([l]) => l.toLowerCase() === input.value.trim().toLowerCase())
+      if (exact || found.length === 1) return this.table.choose((exact ?? found[0])[1])
+      input.setCustomValidity(found.length ? 'Several match. Pick one from the list.' : 'Nothing with that name.')
+      input.reportValidity()
+    }
+    const input = h('input', { type: 'search', placeholder: 'Type to search', 'aria-label': this.question(), oninput: () => { input.setCustomValidity(''); show() } })
+    input.setAttribute('list', 'choices')
+    show()
+    return h('form.search', { onsubmit: take, noValidate: true }, input, list, h('button.main', {}, 'Choose'))
+  }
+
+  /** Windows over the table: an opened pile, and cards to choose from that lie nowhere on it. */
+  windows() {
+    const { view, names } = this.state
+    const box = (label, body, onclose) => h('section.window', { 'aria-label': label },
+      h('header', {}, h('h2', {}, label), onclose ? h('button.quiet', { onclick: onclose, 'aria-label': 'Close' }, '✕') : null),
+      h('div.cards', {}, body))
+    const found = []
+    // Drawn anew here: a pile only shows its top card.
+    const elsewhere = [...this.byObject].filter(([id]) => !this.drawn.has(id))
+    if (elsewhere.length) {
+      // Copies of a card in the same place are the same choice, so one stands for all.
+      const same = new Map()
+      for (const [id, options] of elsewhere) {
+        const card = this.find(id)
+        const key = card ? `${card.card} ${card.zone} ${card.owner}` : id
+        same.set(key, { card, options, count: (same.get(key)?.count ?? 0) + 1 })
+      }
+      found.push(box(this.question(), [...same.values()].map(({ card, options, count }) => {
+        if (!card) return options.map(o => h('button', { onclick: () => this.table.choose(o) }, this.label(o)))
+        return h('div.same', {}, this.card(card), count > 1 ? `${count} of these` : null)
+      })))
+    }
+    if (this.open) {
+      const { seat, label } = this.open
+      const p = view.players[seat]
+      const cards = { Graveyard: p.graveyard, Exile: view.exile.filter(c => c.owner === seat), Command: p.command }[label]
+      const close = () => { this.open = null; this.draw(this.table) }
+      if (cards.length) found.push(box(`${label === 'Command' ? 'Command zone' : label} of ${names[seat]}`, [...cards].reverse().map(c => this.card(c)), close))
+      else this.open = null
+    }
+    return found.length ? h('div.windows', {}, found) : null
+  }
+
+  /** The log. Names of cards show their picture. */
+  messages() {
+    const { names } = this.state
+    if (!this.linked) {
+      const cards = [...this.looks.pictures.keys()].filter(k => !k.startsWith('token '))
+      const safe = [...names, ...cards].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      this.linked = new RegExp(`(?<![\\p{L}\\d])(${safe.join('|')})(?![\\p{L}\\d])`, 'u')
+    }
+    const line = text => text.split(this.linked).map((part, i) => {
+      if (i % 2 === 0) return part
+      const seat = names.indexOf(part)
+      return seat >= 0 ? h(`strong.p${seat}`, {}, part) : h('span.link', { onmouseenter: () => this.showPreview(`name:${part}`) }, part)
+    })
+    const lines = []
+    for (const text of this.table.log.slice(-500)) {
+      if (lines.at(-1)?.text === text) lines.at(-1).times++
+      else lines.push({ text, times: 1 })
+    }
+    return h('ol.log', { 'aria-label': 'Game log' }, lines.map(({ text, times }) =>
+      text.startsWith('---')
+        ? h('li.turn', {}, text.replaceAll('---', '').trim())
+        : h('li', {}, line(text), times > 1 ? h('b', {}, ` ×${times}`) : null)))
+  }
+
+  tools() {
+    const { settings } = this.table
+    const { view } = this.state
+    const option = (value, label, current) => h('option', { value, selected: value === String(current) }, label)
+    const changed = () => { this.table.run() }
+    const leave = view.result || this.table.bots[0] || view.players[view.viewer].lost
+    return h('div.tools', {},
+      this.looks.failed ? h('p.problem', {}, 'The card pictures did not load here. Open this file in your normal browser, with internet.') : null,
+      h('details', { open: this.optionsOpen },
+        h('summary', { onclick: () => { this.optionsOpen = !this.optionsOpen } }, 'Options'),
+        h('label', {}, 'Ask me ', h('select', { onchange: e => { settings.stops = e.target.value; changed() } },
+          option('useful', 'at useful moments', settings.stops),
+          option('possible', 'whenever I can act', settings.stops),
+          option('always', 'at every step', settings.stops))),
+        h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value) } },
+          option('900', 'slow', settings.delay), option('400', 'normal', settings.delay), option('0', 'instant', settings.delay))),
+        h('label', {}, h('input', { type: 'checkbox', checked: settings.autoPay, onchange: e => { settings.autoPay = e.target.checked; changed() } }), ' Pay mana for me'),
+        Object.keys(this.table.guests).length
+          ? h('label', {}, h('input', { type: 'checkbox', checked: settings.reasons, onchange: e => { settings.reasons = e.target.checked } }), ' Show what the AI thinks')
+          : null,
+        h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
+        this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
+      leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.table.concede() }, 'Concede'))
+  }
+
+  /** Arrows from blockers to attackers, and from spells and attackers to what they aim at. */
+  drawArrows() {
+    if (!this.arrows?.isConnected) return
+    const { view } = this.state
+    const make = (tag, attributes) => {
+      const el = document.createElementNS('http://www.w3.org/2000/svg', tag)
+      for (const [k, v] of Object.entries(attributes)) el.setAttribute(k, v)
+      return el
+    }
+    this.arrows.replaceChildren()
+    const spot = id => {
+      const el = this.root.querySelector(`.board [data-id="${id}"]`)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+    }
+    const arrow = (from, to, kind) => {
+      const a = spot(from)
+      const b = spot(to)
+      if (!a || !b) return
+      // Bends a little to the side. The head points along the end of the curve.
+      const c = { x: (a.x + b.x) / 2 + (b.y - a.y) / 8, y: (a.y + b.y) / 2 - (b.x - a.x) / 8 }
+      const angle = Math.atan2(b.y - c.y, b.x - c.x)
+      const at = (back, side) => `${b.x - back * Math.cos(angle) - side * Math.sin(angle)},${b.y - back * Math.sin(angle) + side * Math.cos(angle)}`
+      const group = make('g', { class: kind })
+      group.append(
+        make('path', { d: `M${a.x},${a.y} Q${c.x},${c.y} ${at(16, 0)}` }),
+        make('polygon', { points: `${at(0, 0)} ${at(20, 11)} ${at(20, -11)}` }))
+      this.arrows.append(group)
+    }
+    const key = t => (t.player !== undefined ? `p${t.player}` : t.object)
+    for (const a of view.combat) {
+      for (const b of a.blockers) arrow(b, a.attacker, 'block')
+      // With one opponent it is clear who is attacked.
+      if (view.players.length > 2 || a.defender.object !== undefined) arrow(a.attacker, key(a.defender), 'aim')
+    }
+    for (const s of this.stackItems()) for (const t of s.targets) arrow(s.id, key(t), 'aim')
+  }
+}
