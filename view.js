@@ -127,15 +127,17 @@ export const pictureKey = card => (card.token ? `token ${card.id ?? card.name}` 
 
 export class View {
   /**
+   * onStops is called after the player changed settings.stopAt.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text.
    */
-  constructor(root, { onLeave, onSave, looks }) {
+  constructor(root, { onLeave, onSave, onStops, looks }) {
     this.root = root
     this.looks = looks
     this.onLeave = onLeave
     this.onSave = onSave
+    this.onStops = onStops
     this.previewId = null
     this.logFollows = true
     this.logTop = 0
@@ -161,6 +163,7 @@ export class View {
     addEventListener('keydown', this.onKey)
     this.onOutside = e => {
       this.mouse = true
+      this.pointer = e.pointerType
       if (!e.target.closest('.menu, .can-act')) this.closeMenu()
     }
     addEventListener('pointerdown', this.onOutside)
@@ -466,7 +469,7 @@ export class View {
     if (this.log && Math.abs(logTop - this.logTop) > 2) {
       this.logFollows = this.log.scrollHeight - logTop - this.log.clientHeight < 40
     }
-    const focus = document.activeElement?.dataset?.id
+    const { id: focus, key } = document.activeElement?.dataset ?? {}
 
     this.drawn = new Set()
     const areas = others.map(id => this.area(id))
@@ -485,6 +488,7 @@ export class View {
 
     for (const f of this.root.querySelectorAll('.field, .hand')) f.addEventListener('scroll', this.redrawArrows)
     if (focus) this.root.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true })
+    if (key) this.root.querySelector(`[data-key="${key}"]`)?.focus({ preventScroll: true })
     this.showPreview(this.previewId)
     this.log.scrollTop = this.logFollows ? this.log.scrollHeight : logTop
     this.logTop = this.log.scrollTop
@@ -782,19 +786,54 @@ export class View {
   phases() {
     const { table } = this
     const { view, decision } = this.state
+    const { fullControl } = table.settings
+    const plays = !table.bots[0]
     const now = steps.indexOf(view.step)
-    const canGo = table.myTurnToChoose && kindOf(decision)[0] === 'priority'
-    const label = canGo ? name => `Go on to: ${name}` : name => name
-    return h('nav.phases', { 'aria-label': 'Steps of the turn' },
+    const canGo = table.myTurnToChoose && kindOf(decision)[0] === 'priority' && !fullControl
+    const label = name => (canGo ? `Go on to: ${name}` : fullControl ? `${name}. Full control is on, so no step is skipped` : name)
+    return h(`nav.phases${plays ? '.stops' : ''}`, { 'aria-label': 'Steps of the turn' },
+      plays ? h('div.head', { title: 'Stops: click next to a step, and the game always waits for you there' }, ['Stops', 'You', 'Opp'].map(t => h('span', {}, t))) : null,
       phases.map(([name, step, other]) => {
         const active = view.step === step || view.step === other
         const ahead = canGo && steps.indexOf(step) > now
-        return h(`button${active ? '.now' : ''}`, {
-          title: ahead ? label(name) : name, 'aria-label': ahead ? label(name) : name, disabled: !ahead,
-          ...(active && { 'aria-current': 'step' }), onclick: () => table.skipTo(step),
-        }, icon(step))
+        const words = ahead || fullControl ? label(name) : name
+        return h('div', {},
+          h(`button.step${active ? '.now' : ''}`, {
+            title: words, 'aria-label': words, disabled: !ahead,
+            ...(active && { 'aria-current': 'step' }), onclick: () => table.skipTo(step),
+          }, icon(step)),
+          // Nobody gets to act in the untap step.
+          plays && step !== 'untap' ? ['mine', 'theirs'].map(whose => this.stopMark(whose, name, [step, other].filter(Boolean))) : null)
       }),
-      h('button.next', { title: label('Next turn'), 'aria-label': label('Next turn'), disabled: !canGo, onclick: () => table.skipTo() }, icon('next')))
+      h('div', {}, h('button.step.next', { title: label('Next turn'), 'aria-label': label('Next turn'), disabled: !canGo, onclick: () => table.skipTo() }, icon('next'))))
+  }
+
+  /** Marks these steps, which share a place on the bar, as a stop in the player's own turns or in others'. */
+  stopMark(whose, name, these) {
+    const { settings } = this.table
+    const on = settings.stopAt[whose].includes(these[0])
+    const words = `Stop in ${whose === 'mine' ? 'your' : "opponents'"} turns: ${name}`
+    return h('button.stop', {
+      title: `${words}${on ? ' (on)' : ''}`, 'aria-label': words, 'aria-pressed': on, 'data-key': `${whose} ${these[0]}`,
+      ...this.toggle(() => {
+        const others = settings.stopAt[whose].filter(s => !these.includes(s))
+        settings.stopAt = { ...settings.stopAt, [whose]: on ? others : [...others, ...these] }
+        this.onStops?.()
+      }),
+    }, h('i'))
+  }
+
+  /**
+   * For switches that also work while others play: a mouse acts at the press, because the
+   * page may be drawn anew before the button is up, and then there is no click.
+   */
+  toggle(change) {
+    const act = () => { change(); this.draw(this.table) }
+    return {
+      onpointerdown: e => { if (e.pointerType === 'mouse' && e.button === 0) act() },
+      // Keys send a click without a press.
+      onclick: e => { if (!e.detail || this.pointer !== 'mouse') act() },
+    }
   }
 
   /** The stack from bottom to top, with what is being announced right now. */
@@ -845,8 +884,15 @@ export class View {
       const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.bots[0] ? 'You win!' : `${names[won]} wins.`
       return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, 'New game')))
     }
+    const { settings } = table
+    const full = settings.fullControl ? '.full' : ''
+    const control = table.bots[0] ? null : h('button.switch', {
+      role: 'switch', 'aria-checked': Boolean(settings.fullControl), 'data-key': 'full control',
+      title: 'While this is on, the game asks you at every chance to act and passes nothing for you',
+      ...this.toggle(() => table.setFullControl(!settings.fullControl)),
+    }, h('i'), 'Full control')
     if (!table.myTurnToChoose) {
-      return h('div.prompt', {}, text(view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`))
+      return h(`div.prompt${full}`, {}, control, text(view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`))
     }
 
     const [kind] = kindOf(this.state.decision)
@@ -854,11 +900,11 @@ export class View {
     const buttons = this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
       h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
     if (table.attacks.length > 1) buttons.push(h('button.quiet', { onclick: () => table.attackWithAll() }, 'Attack with all'))
-    if (kind === 'priority' && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
-      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops when you can answer something, or have to block' }, 'Skip to next turn'))
+    if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
+      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, 'Skip to next turn'))
     }
     if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
-    return h('div.prompt.asking', {}, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
+    return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
   }
 
   /** For long lists, such as every card name: type a part and press Enter. */
@@ -955,7 +1001,7 @@ export class View {
       this.looks.failed ? h('p.problem', {}, 'The card pictures did not load here. Open this file in your normal browser, with internet.') : null,
       h('details', { open: this.optionsOpen },
         h('summary', { onclick: () => { this.optionsOpen = !this.optionsOpen } }, 'Options'),
-        h('label', {}, 'Ask me ', h('select', { onchange: e => { settings.stops = e.target.value; changed() } },
+        h('label', {}, 'Ask me ', h('select', { disabled: settings.fullControl, title: settings.fullControl ? 'Full control is on, so you are asked everything' : '', onchange: e => { settings.stops = e.target.value; changed() } },
           option('useful', 'at useful moments', settings.stops),
           option('possible', 'whenever I can act', settings.stops),
           option('always', 'at every step', settings.stops))),

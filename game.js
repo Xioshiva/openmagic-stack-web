@@ -38,6 +38,9 @@ const find = (options, name) => options.find(o => o.choice === name)
  * The rules offer a decision at every step; most of them are not interesting.
  *
  * settings.stops: "useful" | "possible" | "always"
+ * settings.stopAt: {mine, theirs}, steps where the player always wants to be asked, in their
+ * own turns and in the turns of others
+ * settings.fullControl: ask everything, except how to pay mana
  * settings.autoPay: let the engine pay mana costs, unless it costs life; "always" even then
  * skip: {turn, step}, the step the player wants to go on to. Without `step`,
  * the player skips the rest of that turn.
@@ -52,7 +55,9 @@ export function autoChoice(state, settings, skip) {
   const skipping = way === 'before'
 
   if (kind === 'pay_mana') return settings.autoPay === 'always' || (settings.autoPay && !info.life) ? find(options, 'auto_pay') : undefined
-  if (kind === 'declare_attackers' && skipping) return find(options, 'done')
+  if (settings.fullControl) return undefined
+  const stop = settings.stopAt?.[view.active === state.seat ? 'mine' : 'theirs'].includes(view.step)
+  if (kind === 'declare_attackers' && skipping && !stop) return find(options, 'done')
   if (kind !== 'priority') {
     return options.length === 1 && options[0].choice === 'done' ? options[0] : undefined
   }
@@ -61,6 +66,8 @@ export function autoChoice(state, settings, skip) {
   const canAct = options.some(o => !['pass', 'tap_for_mana'].includes(choiceOf(o)[0]))
   const top = view.stack.at(-1)
   const theirs = top && top.controller !== seat
+  // No step ends before everybody has passed on an empty stack, so this misses none.
+  if (stop && !top) return undefined
   if (skipping) return theirs && canAct ? undefined : pass
   if (settings.stops === 'always' || way === 'there') return undefined
   if (!canAct) return pass
@@ -164,11 +171,23 @@ export class Table {
     return this.run()
   }
 
-  /** Passes until this step, or until the next turn. Stops for anything the player can answer. */
+  /**
+   * Passes until this step, or until the next turn, starting with the question on the table.
+   * Stops for anything the player can answer, and where they marked a stop.
+   */
   skipTo(step) {
-    if (!this.myTurnToChoose) return
-    this.skip = { turn: this.state.view.turn, step }
+    if (!this.myTurnToChoose || this.settings.fullControl) return
+    const { view, decision, revision } = this.state
+    this.skip = { turn: view.turn, step }
+    const pass = kindOf(decision)[0] === 'priority' && find(decision.options, 'pass')
+    if (pass && progress(view, this.skip) === 'before') this.ask({ type: 'choose', revision, option: pass.index })
     return this.run()
+  }
+
+  /** Counts from the next question on: switching it off does not answer the one on the table. */
+  setFullControl(on) {
+    this.settings.fullControl = on
+    if (on) this.skip = null
   }
 
   concede() {
