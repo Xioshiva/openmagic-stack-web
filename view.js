@@ -51,9 +51,15 @@ function stats(card) {
   return ''
 }
 
-const keyword = k => typeof k === 'string'
-  ? k.replace(/_/g, ' ')
-  : Object.entries(k).map(([n, v]) => (typeof v === 'string' ? `${n} ${v}` : n)).join('')
+function keyword(k) {
+  if (typeof k === 'string') return k.replace(/_/g, ' ')
+  const [[name, v]] = Object.entries(k)
+  if (name === 'landwalk' && v.subtype) return `${v.subtype.toLowerCase()}walk`
+  // A number, a mana cost or both of them. Filters and other costs stay out of it.
+  const parts = typeof v === 'object' ? [v.number, v.cost] : [v]
+  const shown = parts.filter(x => typeof x === 'number' || (typeof x === 'string' && x[0] === '{'))
+  return [name.replace(/_/g, ' '), ...shown].join(' ')
+}
 
 /** "Hexproof", "Skip step: draw": what is different for a player. Filters stay out of it. */
 function playerRule(r) {
