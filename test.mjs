@@ -169,6 +169,40 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   assert.deepEqual([table.skip, table.state.revision], [null, revision])
 }
 
+// Whoever attacks or blocks on the way to a later step stays in that combat.
+{
+  const deck = JSON.parse(engine.parseDeck('24 Forest\n36 Timber Bear'))
+  const setup = { format: 'open', seed: 5, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }
+  const settings = { delay: 0, stops: 'useful', autoPay: true, stopAt: { mine: ['precombat_main', 'declare_attackers'], theirs: ['upkeep'] } }
+  const count = { attack: 0, all: 0, block: 0, none: 0 }
+  let combats = 0
+  const table = new Table(engine, setup, settings, () => {})
+  await table.run()
+  for (let i = 0; !table.state.view.result && i < 2000; i++) {
+    const { view, decision } = table.state
+    const { options } = decision
+    const [kind] = kindOf(decision)
+    const did = name => options.find(o => choiceOf(o)[0] === name)
+    const skipping = table.skip?.turn === view.turn
+    if (kind === 'declare_attackers' && did('attack') && !fighters(view, 0).length) {
+      const way = ['attack', 'all', 'none'][combats++ % 3]
+      if (way === 'attack') await table.choose(did('attack'))
+      else if (way === 'all') await table.attackWithAll()
+      else await table.skipTo('end')
+      if (skipping) count[way]++
+      if (way === 'none') assert(table.state.view.turn > view.turn || !fighters(table.state.view, 0).length)
+      else assert.equal(table.skip, null, way)
+    } else if (did('block') && skipping) {
+      await table.choose(did('block'))
+      count.block++
+      assert.equal(table.skip, null, 'block')
+    } else if (kind === 'priority' && !did('play_land') && !did('cast')) await table.skipTo()
+    else await table.choose(did('play_land') ?? did('cast') ?? did('done') ?? did('pass') ?? options[0])
+    assert.equal(table.error, null)
+  }
+  for (const [way, n] of Object.entries(count)) assert(n, way)
+}
+
 // Players from outside the engine. Whatever they do, the game goes on.
 {
   engine.useCards()
