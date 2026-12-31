@@ -172,6 +172,7 @@ div.pile-zone b { text-align: center; }
 .can-act:hover { filter: brightness(1.1); }
 .tapped .stats { right: -6px; top: 10px; bottom: auto; rotate: -90deg; }
 .tapped .hurt { left: auto; right: 18px; top: 14px; bottom: auto; rotate: -90deg; transform-origin: right top; }
+.card.away { opacity: .4; filter: grayscale(1); }
 .card.tapped { rotate: 90deg; margin-inline: calc((var(--card-h) - var(--card-w)) / 2); }
 .card.attacking { box-shadow: 0 0 0 3px var(--attack); translate: 0 -9px; }
 .card.attacking.down { translate: 0 9px; }

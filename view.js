@@ -356,7 +356,15 @@ export class View {
 
   everyCard() {
     const { view } = this.state
-    return [...view.battlefield, ...view.hand, ...view.looking_at, ...view.exile, ...view.players.flatMap(p => [...p.graveyard, ...p.command])]
+    return [...this.permanents(), ...view.hand, ...view.looking_at, ...view.exile, ...view.players.flatMap(p => [...p.graveyard, ...p.command])]
+  }
+  /** Everything on the table, with the permanents that are phased out. */
+  permanents() {
+    const { view } = this.state
+    return [...view.battlefield, ...(view.phased_out ?? [])]
+  }
+  phasedOut(card) {
+    return (this.state.view.phased_out ?? []).some(c => c.id === card.id)
   }
   find(id) {
     return this.everyCard().find(c => c.id === id)
@@ -577,7 +585,7 @@ export class View {
   /** Three rows, as in Cockatrice: lands at the player's edge, creatures in the middle of the table. */
   field(seat) {
     const { view } = this.state
-    const here = view.battlefield.filter(c => c.now.controller === seat && !this.hostOnTable(c))
+    const here = this.permanents().filter(c => c.now.controller === seat && !this.hostOnTable(c))
     const creatures = here.filter(c => c.now.types.includes('creature'))
     const rest = here.filter(c => !c.now.types.includes('creature') && !isLandOnly(c))
     const row = (name, cards) => (cards.length ? h(`div.row.${name}`, {}, cards) : null)
@@ -595,8 +603,8 @@ export class View {
     const equal = new Map()
     for (const c of cards) {
       const fights = view.combat.find(a => a.attacker === c.id || a.blockers.includes(c.id))
-      const key = view.battlefield.some(a => a.attached_to === c.id) ? c.id : JSON.stringify([
-        this.shownName(c), stats(c), c.now.keywords, c.counters, c.damage, c.tapped, c.sick && !isLandOnly(c),
+      const key = this.permanents().some(a => a.attached_to === c.id) ? c.id : JSON.stringify([
+        this.phasedOut(c), this.shownName(c), stats(c), c.now.keywords, c.counters, c.damage, c.tapped, c.sick && !isLandOnly(c),
         fights ? [fights.attacker === c.id || fights.attacker, fights.blocked && fights.attacker] : null,
       ])
       equal.set(key, [...(equal.get(key) ?? []), c])
@@ -612,12 +620,12 @@ export class View {
   }
 
   hostOnTable(card) {
-    return card.attached_to !== null && this.state.view.battlefield.some(c => c.id === card.attached_to)
+    return card.attached_to !== null && this.permanents().some(c => c.id === card.attached_to)
   }
 
   /** Attached cards stick out from behind their host. */
   withAttachments(card) {
-    const attached = this.state.view.battlefield.filter(c => c.attached_to === card.id)
+    const attached = this.permanents().filter(c => c.attached_to === card.id)
     if (!attached.length) return this.card(card)
     return h('div.group', {}, attached.map(c => this.withAttachments(c)), this.card(card))
   }
@@ -630,10 +638,11 @@ export class View {
     const blocks = view.combat.some(a => a.blockers.includes(card.id))
     const picture = this.picture(card)
     const mine = card.now.controller === view.viewer
-    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', options && 'can-act']
+    const away = this.phasedOut(card)
+    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', options && 'can-act', away && 'away']
     const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty')
     const onTable = card.zone === 'battlefield'
-    const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, card.damage ? `${card.damage} damage` : null]
+    const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, away ? 'phased out' : null, card.damage ? `${card.damage} damage` : null]
     const el = h(`button.${classes.filter(Boolean).join('.')}`, {
       'data-id': card.id,
       'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...state].filter(Boolean).join(', '),
@@ -703,7 +712,7 @@ export class View {
       ].filter(Boolean))
       return
     }
-    const attached = this.state.view.battlefield.filter(c => c.attached_to === card.id).map(c => this.shownName(c))
+    const attached = this.permanents().filter(c => c.attached_to === card.id).map(c => this.shownName(c))
     const facts = [
       card.commander ? 'Commander' : null,
       ...(card.doors ?? []).filter(d => !d.unlocked).map(d => `Locked: ${d.name}`),
@@ -713,6 +722,7 @@ export class View {
       chosen(card.chosen, this.state.names),
       card.damage ? `${card.damage} damage this turn` : null,
       card.tapped ? 'Tapped' : null,
+      this.phasedOut(card) ? 'Phased out: for now it is as if it did not exist' : null,
       card.zone === 'battlefield' && card.sick && card.now.types.includes('creature') && !card.now.keywords.includes('haste') ? "Can't attack or use {T} yet" : null,
       attached.length ? `With ${attached.join(', ')}` : null,
       card.exiled_by && this.find(card.exiled_by) ? `Exiled with ${this.nameOf(card.exiled_by)}` : null,
