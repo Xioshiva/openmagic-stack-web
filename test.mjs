@@ -1,12 +1,12 @@
 // Plays whole games through game.js, without a page:
-// crates/wasm/build.sh web && node web/test.mjs
+// engine/crates/wasm/build.sh web && node test.mjs
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import init, * as engine from '../crates/wasm/pkg/rules_wasm.js'
+import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
 import { packs } from './packs/index.js'
 
-await init({ module_or_path: await readFile(new URL('../crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
+await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
 
 let asked = 0
 let attacks = 0

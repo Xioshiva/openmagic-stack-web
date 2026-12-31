@@ -1,0 +1,25 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - name: Build the engine for the browser
+        run: |
+          version=$(cargo tree --manifest-path engine/Cargo.toml -p rules-wasm --depth 1 --prefix none | sed -n 's/^wasm-bindgen v//p')
+          name=wasm-bindgen-$version-x86_64-unknown-linux-musl
+          curl -sSfL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$version/$name.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/$name:$PATH" engine/crates/wasm/build.sh web
+      - name: Play games without a page
+        run: node test.mjs
+      - name: Make the page as one file
+        run: ./bundle.sh "$RUNNER_TEMP/game.html"

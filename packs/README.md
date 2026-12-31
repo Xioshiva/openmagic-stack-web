@@ -16,9 +16,9 @@ export default {
 ```
 
 Definitions are a JSON list or a text with one card per line, see
-[docs/CARD_FORMAT.md](../../docs/CARD_FORMAT.md). A pack that replaces the starter set
+[engine/docs/CARD_FORMAT.md](../engine/docs/CARD_FORMAT.md). A pack that replaces the starter set
 needs its own basic lands and tokens. The real cards that work are listed in
-[docs/MAGIC_CARDS.md](../../docs/MAGIC_CARDS.md).
+[engine/docs/MAGIC_CARDS.md](../engine/docs/MAGIC_CARDS.md).
 
 Cards with several faces need nothing special: the pictures of the other faces are found by
 the names in `faces`. A deck can name such a card as `Front // Back`, too.

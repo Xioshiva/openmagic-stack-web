@@ -1,16 +1,15 @@
 // The start screen, and the wiring between engine, game and view.
-import init, * as engine from '../crates/wasm/pkg/rules_wasm.js'
+import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { Table } from './game.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens } from './pictures.js'
 import { h, pictureKey, View } from './view.js'
 
-// The page also works without this file.
-const { players = {} } = await import('./players.js').catch(() => ({}))
 const root = document.getElementById('app')
 const settings = { stops: 'useful', autoPay: true, delay: 400, reasons: false }
 const OWN = 'own'
 let packId = Object.keys(packs)[0]
+let players = {}
 
 function startScreen() {
   const pack = packs[packId]
@@ -181,9 +180,19 @@ function play(setup, looks, guests) {
   looks.more?.then(() => view.drawSoon())
 }
 
-try {
-  await init(globalThis.RULES_WASM && { module_or_path: await globalThis.RULES_WASM })
-  startScreen()
-} catch (e) {
-  root.replaceChildren(h('p.notice', {}, `The rules engine did not load (${e.message}). Build it with crates/wasm/build.sh web and open this page through a web server; see web/README.md.`))
+/**
+ * Loads the engine and shows the start screen.
+ *
+ * options.players: players that are not part of the engine, for the "Bot" menu, by a short id.
+ * Each is {name, join}. `await join({seat, deck})` makes a guest for one game, see the class
+ * Table in game.js, or throws an Error that tells the user what is missing.
+ */
+export async function start(options = {}) {
+  players = options.players ?? {}
+  try {
+    await init(globalThis.RULES_WASM && { module_or_path: await globalThis.RULES_WASM })
+    startScreen()
+  } catch (e) {
+    root.replaceChildren(h('p.notice', {}, `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`))
+  }
 }

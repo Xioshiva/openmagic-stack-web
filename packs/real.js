@@ -96,7 +96,7 @@ const printings = {
 async function load() {
   if (globalThis.REAL_CARDS) return globalThis.REAL_CARDS
   const files = await Promise.all(['tokens', 'cards'].map(async name => {
-    const reply = await fetch(new URL(`../../crates/cards/data/magic/${name}.jsonl`, import.meta.url))
+    const reply = await fetch(new URL(`../engine/crates/cards/data/magic/${name}.jsonl`, import.meta.url))
     if (!reply.ok) throw new Error(`The card definitions did not load (${reply.status}).`)
     return reply.text()
   }))

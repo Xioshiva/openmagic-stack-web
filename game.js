@@ -1,4 +1,4 @@
-// Runs one game through the engine's JSON messages (docs/SESSION.md).
+// Runs one game through the engine's JSON messages (engine/docs/SESSION.md).
 // Nothing here knows about the page, so another interface can reuse it.
 
 /** "priority" or {"pay_mana": {...}} both become [name, details]. */
@@ -80,8 +80,8 @@ const patience = 300_000
 
 export class Table {
   /**
-   * engine: the module from crates/wasm/build.sh, already initialised.
-   * setup: {format, seed, seats}, as in docs/SESSION.md. We look from seat 0.
+   * engine: the module from engine/crates/wasm/build.sh, already initialised.
+   * setup: {format, seed, seats}, as in engine/docs/SESSION.md. We look from seat 0.
    * settings: see autoChoice, and `delay`, the pause after each visible event.
    * onChange: called with this table after every change.
    * guests: players from outside the engine, by seat, such as {1: guest}. Their seats

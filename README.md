@@ -1,17 +1,25 @@
-# Example interface
+# OpenMagic Stack: browser interface
 
-A small web page to play test games against one or more bots. Plain JavaScript and CSS, no
+A small web page to play test games against one or more bots, with the rules engine
+[OpenMagic Stack](https://github.com/Xioshiva/openmagic-stack). Plain JavaScript and CSS, no
 dependencies. It uses the engine only through the JSON messages in
-[docs/SESSION.md](../docs/SESSION.md), so it is also an example of how to build your own.
+[engine/docs/SESSION.md](https://github.com/Xioshiva/openmagic-stack/blob/main/docs/SESSION.md),
+so it is also an example of how to build your own.
+
+> Unofficial fan project, not affiliated with Wizards of the Coast. See [NOTICE.md](NOTICE.md).
+
+You need Rust, and wasm-bindgen in the version that `engine/crates/wasm/build.sh` explains at its top.
 
 ```sh
-crates/wasm/build.sh web       # needs wasm-bindgen, see the top of that file
-python3 -m http.server 8000    # in the root of the repository
+git clone --recurse-submodules https://github.com/Xioshiva/openmagic-stack-web
+cd openmagic-stack-web
+engine/crates/wasm/build.sh web
+python3 -m http.server 8000
 ```
 
-Then open http://localhost:8000/web/. Any web server works.
+Then open http://localhost:8000. Any web server works.
 
-`web/bundle.sh game.html` makes one HTML file with everything in it, which opens
+`./bundle.sh game.html` makes one HTML file with everything in it, which opens
 by double-click. It needs Node.
 
 ## Playing
@@ -36,8 +44,6 @@ The engine enforces the rules, so you never move cards or count life yourself.
   the end of the opponent's turn, and when the opponent uses something you can
   answer. Choose "at every step" to test the timing rules.
 - Turn off **Pay mana for me** to tap lands yourself.
-- **AI agent** as the bot lets a language model play. It needs a small program on your
-  computer, see [its README](../addons/agent/README.md).
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 
@@ -48,11 +54,35 @@ The engine enforces the rules, so you never move cards or count life yourself.
 | `game.js` | Runs a game: messages, bots, when to ask the player. Knows nothing about the page |
 | `view.js`, `icons.js`, `style.css` | Draw the game. Replace these for your own graphics |
 | `main.js` | Start screen, and connects the parts |
-| `players.js` | Lists players from outside the engine, such as the AI agent. Can be left out |
+| `start.js` | Starts the page. Replace it to add players of your own |
 | `packs/` | The cards and decks to choose from. Each pack can be taken out, see [its README](packs/README.md) |
 | `pictures.js` | Looks up card pictures on Scryfall for packs that ask for them |
-| `test.mjs` | Plays whole games through `game.js`: `node web/test.mjs` |
+| `engine/` | The engine, as a git submodule at the commit that this page was tested with |
+| `test.mjs` | Plays whole games through `game.js`: `node test.mjs` |
 
 This repository holds no card art and no official symbols. Please keep it that way.
 Pictures of real cards come from Scryfall while you play, so they need internet.
 Without it, the page draws text cards.
+
+## Other players
+
+A language model can play too: [openmagic-stack-agent](https://github.com/Xioshiva/openmagic-stack-agent)
+adds an AI agent to this page. To add a player of your own, copy `start.js` and call
+`start({ players })`; `main.js` says what a player is.
+
+## A newer engine
+
+The engine changes often, so this repository names the commit it works with. To move on:
+
+```sh
+git -C engine fetch origin && git -C engine checkout origin/main
+engine/crates/wasm/build.sh web && node test.mjs
+git commit -m "Use a newer engine" engine
+```
+
+A kind of question that the page does not know is shown with its text and its options.
+
+## License
+
+[GPL-3.0-or-later](LICENSE), with the [notice](NOTICE.md) about Wizards' content. This project was part of the
+[engine's repository](https://github.com/Xioshiva/openmagic-stack) until the end of 2026, and older commits mention files there.
