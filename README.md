@@ -44,9 +44,10 @@ The engine enforces the rules, so you never move cards or count life yourself.
   the end of the opponent's turn, and when the opponent uses something you can
   answer. Choose "at every step" to test the timing rules.
 - **Stops** are steps where the game always waits for you. Click the marks next to a step on
-  the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping.
+  the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping,
+  and when you act, attack or block there, the skipping ends.
   The browser remembers your stops for the next game.
-- With **Full control** on, the game asks you at every chance to act and passes nothing for you.
+- With **Full control** on (key F), the game asks you at every chance to act and passes nothing for you.
   Only **Pay mana for me** still works. It is off when a game starts.
 - Turn off **Pay mana for me** to tap lands yourself.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside

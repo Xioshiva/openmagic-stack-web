@@ -142,7 +142,9 @@ export class Table {
 
   choose(option) {
     if (!this.myTurnToChoose) return
-    const acts = kindOf(this.state.decision)[0] === 'priority' && option.choice !== 'pass'
+    // Whoever does something, attacks or blocks wants to see what comes of it.
+    const priority = kindOf(this.state.decision)[0] === 'priority'
+    const acts = priority ? option.choice !== 'pass' : ['attack', 'block'].includes(choiceOf(option)[0])
     if (acts || progress(this.state.view, this.skip) === 'there') this.skip = null
     this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
     return this.run()
@@ -158,6 +160,7 @@ export class Table {
 
   /** The engine ends the declaration when no attacker is left to add. */
   attackWithAll() {
+    if (this.attacks.length) this.skip = null
     while (this.attacks.length) {
       this.ask({ type: 'choose', revision: this.state.revision, option: this.attacks[0].index })
       if (this.error) break
@@ -171,16 +174,28 @@ export class Table {
     return this.run()
   }
 
+  /** The answer to the question on the table that goes on without doing anything, if skipping can start here. */
+  get skipOption() {
+    if (!this.myTurnToChoose || this.settings.fullControl) return undefined
+    const { view, decision, seat } = this.state
+    const [kind] = kindOf(decision)
+    if (kind === 'priority') return find(decision.options, 'pass')
+    // Once somebody attacks, "done" means the attack.
+    const attacks = fighters(view, decision.acts_for ?? seat).length
+    return kind === 'declare_attackers' && !attacks ? find(decision.options, 'done') : undefined
+  }
+
   /**
    * Passes until this step, or until the next turn, starting with the question on the table.
    * Stops for anything the player can answer, and where they marked a stop.
    */
   skipTo(step) {
-    if (!this.myTurnToChoose || this.settings.fullControl) return
-    const { view, decision, revision } = this.state
-    this.skip = { turn: view.turn, step }
-    const pass = kindOf(decision)[0] === 'priority' && find(decision.options, 'pass')
-    if (pass && progress(view, this.skip) === 'before') this.ask({ type: 'choose', revision, option: pass.index })
+    const option = this.skipOption
+    const { view, revision } = this.state
+    const skip = { turn: view.turn, step }
+    if (!option || progress(view, skip) !== 'before') return
+    this.skip = skip
+    this.ask({ type: 'choose', revision, option: option.index })
     return this.run()
   }
 

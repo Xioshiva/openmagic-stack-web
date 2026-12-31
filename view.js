@@ -154,6 +154,10 @@ export class View {
     this.onKey = e => {
       if (e.key === 'Escape') return this.closeMenu()
       if (e.key === 'Tab') this.mouse = false
+      const plain = !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey
+      if (e.key.toLowerCase() === 'f' && plain && !e.target.closest?.('input, select, textarea')) {
+        return this.root.querySelector('.switch')?.click()
+      }
       // Whoever plays with the mouse means the main button, also after clicking a card.
       const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
       if (e.key !== ' ' || e.target.closest?.(busy)) return
@@ -789,8 +793,9 @@ export class View {
     const { fullControl } = table.settings
     const plays = !table.bots[0]
     const now = steps.indexOf(view.step)
-    const canGo = table.myTurnToChoose && kindOf(decision)[0] === 'priority' && !fullControl
-    const label = name => (canGo ? `Go on to: ${name}` : fullControl ? `${name}. Full control is on, so no step is skipped` : name)
+    const canGo = Boolean(table.skipOption)
+    const go = canGo && kindOf(decision)[0] === 'declare_attackers' ? 'Go on without attacking to' : 'Go on to'
+    const label = name => (canGo ? `${go}: ${name}` : fullControl ? `${name}. Full control is on, so no step is skipped` : name)
     return h(`nav.phases${plays ? '.stops' : ''}`, { 'aria-label': 'Steps of the turn' },
       plays ? h('div.head', { title: 'Stops: click next to a step, and the game always waits for you there' }, ['Stops', 'You', 'Opp'].map(t => h('span', {}, t))) : null,
       phases.map(([name, step, other]) => {
@@ -888,7 +893,7 @@ export class View {
     const full = settings.fullControl ? '.full' : ''
     const control = table.bots[0] ? null : h('button.switch', {
       role: 'switch', 'aria-checked': Boolean(settings.fullControl), 'data-key': 'full control',
-      title: 'While this is on, the game asks you at every chance to act and passes nothing for you',
+      title: 'While this is on, the game asks you at every chance to act and passes nothing for you. Key: F',
       ...this.toggle(() => table.setFullControl(!settings.fullControl)),
     }, h('i'), 'Full control')
     if (!table.myTurnToChoose) {
