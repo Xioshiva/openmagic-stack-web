@@ -1,15 +1,35 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
-import { Table } from './game.js'
+import { steps, Table } from './game.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens } from './pictures.js'
 import { h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
-const settings = { stops: 'useful', autoPay: true, delay: 400, reasons: false }
+const settings = { stops: 'useful', stopAt: savedStops(), fullControl: false, autoPay: true, delay: 400, reasons: false }
 const OWN = 'own'
 let packId = Object.keys(packs)[0]
 let players = {}
+
+/** The steps that the player marked in earlier games. */
+function savedStops() {
+  let saved
+  try {
+    saved = JSON.parse(localStorage.getItem('stops'))
+  } catch {
+    // Some previews have no storage. Then the stops last until the page is closed.
+  }
+  const known = list => steps.filter(s => Array.isArray(list) && list.includes(s))
+  return { mine: known(saved?.mine), theirs: known(saved?.theirs) }
+}
+
+function saveStops() {
+  try {
+    localStorage.setItem('stops', JSON.stringify(settings.stopAt))
+  } catch {
+    // See savedStops.
+  }
+}
 
 function startScreen() {
   const pack = packs[packId]
@@ -155,8 +175,10 @@ const tokensOf = card => [...JSON.stringify(card).matchAll(/"token":"([^"]+)"/g)
 
 function play(setup, looks, guests) {
   let table
+  settings.fullControl = false
   const view = new View(root, {
     looks,
+    onStops: saveStops,
     onLeave() {
       table.close()
       view.destroy()

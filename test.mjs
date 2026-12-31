@@ -107,6 +107,68 @@ assert.equal(autoChoice(state('upkeep'), settings, upkeep), undefined)
 assert.equal(autoChoice(state('draw'), settings, upkeep).choice, 'pass')
 assert.equal(autoChoice(state('precombat_main'), settings, upkeep), undefined)
 
+// Stops ask on an empty stack, in the turns that they are for, also on the way to somewhere else.
+const stopAt = { mine: ['upkeep', 'declare_attackers'], theirs: ['draw'] }
+const nextTurn = { turn: 3 }
+const theirTurn = (...args) => { const s = state(...args); return { ...s, view: { ...s.view, active: 1 } } }
+for (const skip of [null, nextTurn]) {
+  assert.equal(autoChoice(state('upkeep'), { ...settings, stopAt }, skip), undefined)
+  assert.equal(autoChoice(state('draw'), { ...settings, stopAt }, skip).choice, 'pass')
+  assert.equal(autoChoice(theirTurn('draw'), { ...settings, stopAt }, skip), undefined)
+  assert.equal(autoChoice(theirTurn('upkeep'), { ...settings, stopAt }, skip).choice, 'pass')
+  assert.equal(autoChoice(state('upkeep', { controller: 0 }), { ...settings, stopAt }, skip).choice, 'pass')
+}
+const attack = { ...state('declare_attackers'), decision: { kind: 'declare_attackers', options: [{ index: 0, choice: 'done' }, { index: 1, choice: { attack: {} } }] } }
+assert.equal(autoChoice(attack, settings, nextTurn).choice, 'done')
+assert.equal(autoChoice(attack, { ...settings, stopAt }, nextTurn), undefined)
+// Full control asks everything but how to pay.
+const only = choice => ({ ...state('untap'), decision: { kind: choice === 'auto_pay' ? { pay_mana: {} } : 'declare_blockers', options: [{ index: 0, choice }] } })
+assert.equal(autoChoice(only('done'), settings).choice, 'done')
+assert.equal(autoChoice(only('done'), { ...settings, fullControl: true }), undefined)
+assert.equal(autoChoice(state('draw', { controller: 0 }), { ...settings, fullControl: true }, nextTurn), undefined)
+assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).choice, 'auto_pay')
+
+// The same in whole games. Ann never casts anything, so all questions come from the settings.
+{
+  engine.useCards()
+  const deck = JSON.parse(engine.parseDeck('30 Forest\n30 Timber Bear'))
+  const setup = { format: 'open', seed: 5, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }
+  /** The steps in which Ann was asked to act, by turn, for the turns that went to their end. */
+  const watch = async (settings, go) => {
+    const table = new Table(engine, setup, { delay: 0, stops: 'useful', autoPay: true, ...settings }, () => {})
+    await table.run()
+    const turns = []
+    while (!table.state.view.result) {
+      const { view, decision } = table.state
+      if (kindOf(decision)[0] === 'priority' && !view.stack.length) (turns[view.turn] ??= { mine: view.active === 0, steps: new Set() }).steps.add(view.step)
+      await go(table, decision.options.find(o => ['pass', 'done', 'keep'].includes(o.choice)) ?? decision.options[0])
+      assert.equal(table.error, null)
+    }
+    return turns.slice(1, -1)
+  }
+  const pass = (table, option) => table.choose(option)
+  const hurry = (table, option) => (option.choice === 'pass' ? table.skipTo() : table.choose(option))
+  const all = { mine: ['upkeep', 'end'], theirs: ['upkeep', 'begin_combat', 'end'] }
+  for (const go of [pass, hurry]) {
+    const turns = await watch({ stopAt: all }, go)
+    assert(turns.length > 5)
+    for (const { mine, steps } of turns) for (const step of all[mine ? 'mine' : 'theirs']) assert(steps.has(step), step)
+  }
+  // Without stops nobody is asked there, and skipping passes everything else.
+  for (const turn of await watch({}, hurry)) assert(!turn?.steps.has('upkeep') && !turn?.steps.has('begin_combat'))
+  // Full control asks in every step that comes, and does not skip.
+  const turns = await watch({ fullControl: true }, pass)
+  for (const { steps: seen } of turns) for (const step of ['upkeep', 'precombat_main', 'begin_combat', 'end_combat', 'postcombat_main', 'end']) assert(seen.has(step), step)
+  const table = new Table(engine, setup, { delay: 0, stops: 'useful' }, () => {})
+  await table.run()
+  while (table.state.view.step !== 'precombat_main') await table.choose(table.state.decision.options[0])
+  table.skip = { turn: table.state.view.turn }
+  const { revision } = table.state
+  table.setFullControl(true)
+  await table.skipTo()
+  assert.deepEqual([table.skip, table.state.revision], [null, revision])
+}
+
 // Players from outside the engine. Whatever they do, the game goes on.
 {
   engine.useCards()
