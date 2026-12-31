@@ -312,6 +312,7 @@ export class View {
       case 'look': return `${name(info.source)} shows you these cards.`
       case 'search_too': return `Search a library as well for ${name(info.source)}?`
       case 'choose_copy': return `What should ${name(info.object)} copy?`
+      case 'splice': return `Splice a card onto ${name(info.onto)}? It stays in your hand, and the spell also does what it says.`
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': return 'Click your creatures to attack.'
       case 'declare_blockers': return 'Click your creatures to block.'
