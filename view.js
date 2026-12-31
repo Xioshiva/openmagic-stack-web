@@ -303,6 +303,9 @@ export class View {
         const what = decision.options.some(o => o.choice.number != null) ? 'How many counters' : 'Which counter'
         return info.moved != null ? `${what} do you move from ${name(info.object)} to ${name(info.moved)}?` : `${what} do you remove for ${name(info.source)}?`
       }
+      case 'pick': return `Choose for ${name(info.source)}${info.left > 1 ? `, up to ${info.left} more` : ''}.`
+      case 'choose_pile': return `Which pile do you choose for ${name(info.source)}: ${info.piles.map(p => p.map(name).join(', ') || 'nothing').join('; or ')}?`
+      case 'look': return `${name(info.source)} shows you these cards.`
       case 'choose_copy': return `What should ${name(info.object)} copy?`
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': return 'Click your creatures to attack.'
@@ -855,7 +858,10 @@ export class View {
     const found = []
     // Drawn anew here: a pile only shows its top card.
     const elsewhere = [...this.byObject].filter(([id]) => !this.drawn.has(id))
-    if (elsewhere.length) {
+    // What the player looks at as well, without a choice of it.
+    const [kind] = this.state.decision && this.table.myTurnToChoose ? kindOf(this.state.decision) : []
+    const seen = ['pick', 'look', 'choose_pile', 'may'].includes(kind) ? view.looking_at.filter(c => !this.drawn.has(c.id) && !this.byObject.has(c.id)) : []
+    if (elsewhere.length || seen.length) {
       // Copies of a card in the same place are the same choice, so one stands for all.
       const same = new Map()
       for (const [id, options] of elsewhere) {
@@ -866,7 +872,7 @@ export class View {
       found.push(box(this.question(), [...same.values()].map(({ card, options, count }) => {
         if (!card) return options.map(o => h('button', { onclick: () => this.table.choose(o) }, this.label(o)))
         return h('div.same', {}, this.card(card), count > 1 ? `${count} of these` : null)
-      })))
+      }).concat(seen.map(c => this.card(c)))))
     }
     if (this.open) {
       const { seat, label } = this.open
