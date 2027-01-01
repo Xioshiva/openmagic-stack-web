@@ -1,0 +1,359 @@
+// Plays games with others, without a page:
+//   node test-online.mjs                   on a small stand-in for the server, written in JavaScript
+//   node test-online.mjs PATH_TO_SERVER    on a real one, from openmagic-stack-online
+// The stand-in needs nothing but the engine that this page has anyway.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { gzipSync } from 'node:zlib'
+import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { autoChoice, definitionOf, kindOf, steps } from './game.js'
+import { Online } from './online.js'
+import { cardsIn, OnlineTable } from './online-table.js'
+import starter from './packs/starter.js'
+import { loudness, Speech } from './voice.js'
+
+const wait = ms => new Promise(done => setTimeout(done, ms))
+
+/** Waits until something is so, but not for ever. */
+async function until(what, test) {
+  const end = Date.now() + 20_000
+  while (!test()) {
+    assert(Date.now() < end, `waited too long for ${what}`)
+    await wait(5)
+  }
+}
+
+const program = process.argv[2]
+const address = program ? '127.0.0.1:7959' : 'stand-in'
+
+// ---- The stand-in ----
+
+/** One room with two seats and no bots. It says what docs/PROTOCOL.md of the server says, as far as a game needs it. */
+const room = { seats: [], game: null, number: 0, seen: [0, 0] }
+
+class StandInSocket {
+  constructor() {
+    this.readyState = 0
+    setTimeout(() => { this.readyState = 1; this.onopen?.() })
+  }
+
+  send(text) {
+    setTimeout(() => this.readyState === 1 && this.read(JSON.parse(text)))
+  }
+
+  close() {
+    this.readyState = 3
+    if (room.seats[this.seat]?.socket === this) room.seats[this.seat].socket = null
+  }
+
+  /** As when a cable is cut. */
+  cut() {
+    this.close()
+    setTimeout(() => this.onclose?.({}))
+  }
+
+  takenOver() {
+    this.say({ type: 'bye', code: 'taken_over', message: 'somebody came back to this seat' })
+    setTimeout(() => this.cut())
+  }
+
+  say(message) {
+    const text = JSON.stringify(message)
+    const data = text.length < 1024 ? text : Uint8Array.from(gzipSync(text)).buffer
+    setTimeout(() => this.onmessage?.({ data }))
+  }
+
+  read({ type, id, ...m }) {
+    const seat = room.seats[this.seat]
+    const done = () => this.say({ type: 'done', id })
+    const act = request => {
+      const answer = JSON.parse(room.game.handle(this.seat, JSON.stringify(request)))
+      if (answer.type === 'error') return this.say({ ...answer, id })
+      done()
+      goOn()
+    }
+    switch (type) {
+      case 'hello':
+        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false })
+        return done()
+      case 'create': case 'join':
+        this.seat = room.seats.length
+        room.seats.push({ name: m.name, token: `secret ${this.seat}`, socket: this, prefs: null })
+        this.say({ type: 'seated', room: 'AAAAAA', seat: this.seat, token: `secret ${this.seat}` })
+        done()
+        return showRoom()
+      case 'resume':
+        this.seat = room.seats.findIndex(s => s.token === m.token)
+        room.seats[this.seat].socket?.takenOver()
+        room.seats[this.seat].socket = this
+        room.seen[this.seat] = (m.game ?? room.number) === room.number ? m.seen : 0
+        this.say({ type: 'seated', room: 'AAAAAA', seat: this.seat, token: m.token })
+        done()
+        showRoom()
+        return show(this.seat)
+      case 'deck': seat.deck = JSON.parse(engine.parseDeck(m.list)); return done()
+      case 'prefs': seat.prefs = m; return
+      case 'start':
+        room.number++
+        room.game = new engine.GameSession(JSON.stringify({ format: 'open', seed: room.number, seats: room.seats.map(({ name, deck }) => ({ name, deck })) }))
+        room.seen = [0, 0]
+        room.asked = -1
+        done()
+        showRoom()
+        return goOn()
+      case 'choose': return act({ type, revision: m.revision, option: m.option })
+      case 'take_back': return act({ type, revision: m.revision })
+      case 'concede': return act({ type })
+      case 'cards': {
+        const names = JSON.parse(engine.cardNames())
+        this.say({ type: 'cards', cards: Object.fromEntries(m.cards.map(n => [n, JSON.parse(engine.card(names[n]))])) })
+        return done()
+      }
+      default: return this.say({ type: 'error', id, code: 'bad_request', message: `the stand-in does not know ${type}` })
+    }
+  }
+}
+
+function showRoom() {
+  const seats = room.seats.map(s => ({ kind: 'player', name: s.name, connected: Boolean(s.socket), ready: true, deck: null, stand_in: null, left: false }))
+  const phase = !room.game ? 'lobby' : room.game.waitingFor() === undefined ? 'over' : 'playing'
+  room.seats.forEach((s, you) => s.socket?.say({ type: 'room', room: 'AAAAAA', phase, game: room.number, host: 0, you, options: { format: 'open', seats: 2 }, seats }))
+}
+
+const look = seat => JSON.parse(room.game.handle(seat, JSON.stringify({ type: 'look', seen: room.seen[seat] })))
+
+function show(seat) {
+  const update = look(seat)
+  if (!room.seats[seat].socket) return
+  room.seen[seat] = update.seen
+  room.seats[seat].socket.say({ ...update, game: room.number })
+}
+
+/** Answers what the players left to the server, by the same rules as the page does it in a game alone. */
+function goOn() {
+  for (let seat; (seat = room.game.waitingFor()) !== undefined;) {
+    const { prefs } = room.seats[seat]
+    const update = look(seat)
+    const settings = prefs && { stops: prefs.stops, stopAt: prefs.stop_at, fullControl: prefs.full_control, autoPay: prefs.auto_pay }
+    const option = room.asked !== update.revision && prefs && autoChoice(update, settings, prefs.skip)
+    room.asked = update.revision
+    if (!option) break
+    room.game.handle(seat, JSON.stringify({ type: 'choose', revision: update.revision, option: option.index }))
+  }
+  if (room.game.waitingFor() === undefined) showRoom()
+  show(0)
+  show(1)
+}
+
+// ---- The tests ----
+
+setTimeout(() => { throw new Error('the test hangs') }, 90_000).unref()
+
+const sockets = new Set()
+if (!program) globalThis.WebSocket = StandInSocket
+globalThis.WebSocket = class extends globalThis.WebSocket {
+  constructor(url) { super(url); sockets.add(this) }
+}
+
+await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
+
+/** Somebody with a page, as far as there is one without drawing. */
+class Player {
+  constructor(name) {
+    this.online = new Online(address, { client: 'test-online', waits: Array(40).fill(20) })
+    this.name = name
+    this.draws = 0
+    this.settings = { stops: 'useful', stopAt: { mine: [], theirs: [] }, fullControl: false, autoPay: true }
+    this.known = new Map()
+    this.news = () => {}
+    this.online.on('room', room => {
+      if (room.phase !== 'playing' || this.game === room.game) return
+      this.game = room.game
+      this.sit()
+    })
+  }
+
+  sit() {
+    this.table = new OnlineTable(this.online, this.settings, async numbers => {
+      const fronts = [...numbers].map(n => n & 0xfffffff).filter(n => n < 0xffffff0)
+      await this.online.cards(fronts)
+      for (const n of fronts) this.known.set(n, this.online.definitions.get(n))
+    }, table => {
+      this.draws++
+      // What the view needs is there before it draws.
+      for (const c of [...table.state.view.hand, ...table.state.view.battlefield]) {
+        assert(definitionOf(c.card, n => this.known.get(n)).name !== undefined)
+      }
+      this.news()
+    })
+  }
+
+  /** Waits until it is this player's turn to choose, or the game is over. Resolves to whether it is. */
+  async turn() {
+    const end = Date.now() + 20_000
+    while (!this.table.myTurnToChoose) {
+      if (this.table.state?.view.result) return false
+      assert(Date.now() < end, `${this.name} waits for too long`)
+      await Promise.race([new Promise(done => { this.news = done }), wait(200)])
+    }
+    return true
+  }
+}
+
+const list = starter.decks['Red and green: creatures and burn']
+
+async function start(players) {
+  const before = players[0].game
+  for (const p of players) await p.online.request('deck', { list })
+  if (program) for (const p of players) await p.online.request('ready', { ready: true })
+  await players[0].online.request('start')
+  await until('the next game', () => players.every(p => p.game !== before && p.online.update?.game === p.game))
+}
+
+/** Plays a whole game, by what comes up. `each` is called before every decision. */
+async function play(players, each = () => {}) {
+  const did = { attacks: 0, skips: 0, back: 0, choices: 0 }
+  const person = async p => {
+    for (let step = 0; await p.turn(); step++) {
+      const { table } = p
+      if (await each(p, step)) continue
+      const { options } = table.state.decision
+      const before = table.state
+      if (table.state.can_take_back && step % 7 === 0) {
+        await table.takeBack()
+        did.back++
+      } else if (table.attacks.length && step % 3) {
+        await table.attackWithAll()
+        did.attacks++
+        assert.equal(table.attacks.length, 0)
+      } else if (step % 29 === 28 && table.skipOption) {
+        await table.skipTo(step % 2 ? undefined : steps[step % steps.length])
+        did.skips++
+      } else {
+        const option = options.find(o => o.choice.play_land) ?? options[(step * 7) % options.length]
+        const answer = table.choose(option)
+        // A double click counts once.
+        assert(!table.myTurnToChoose)
+        table.choose(option)
+        await answer
+      }
+      if (table.error) assert(table.state !== before, table.error)
+      did.choices++
+    }
+  }
+  await Promise.all(players.map(person))
+  return did
+}
+
+/** The log as the whole game gives it. */
+const story = async p => {
+  const { update } = p.online
+  const again = new Online(address)
+  await again.resume({ address, room: p.online.seat.room, token: p.online.seat.token })
+  for (let i = 0; i < 100 && !again.update; i++) await wait(10)
+  const lines = again.update.events.filter(e => e.text).map(e => p.table.withNames(e.text, update.names))
+  again.close()
+  return lines
+}
+
+// How loud somebody speaks.
+{
+  const tone = (size, n = 2048) => Float32Array.from({ length: n }, (_, i) => size * Math.sin(i / 7))
+  assert.equal(loudness(new Float32Array(2048)), 0)
+  assert.equal(loudness([]), 0)
+  assert.equal(loudness(tone(0.002)), 0)
+  assert.equal(loudness(tone(1)), 1)
+  const levels = [0.01, 0.03, 0.1, 0.25].map(s => loudness(tone(s)))
+  assert(levels.every((l, i) => l > 0 && l < 1 && (!i || l > levels[i - 1])), levels)
+
+  // Two seconds of silence, two of speaking with short pauses, two of silence, in steps of 40 milliseconds.
+  const speech = new Speech()
+  const told = []
+  for (let now = 0; now < 6000; now += 40) {
+    const speaks = now >= 2000 && now < 4000 && now % 400 < 280
+    const level = speech.add(speaks ? tone(0.1) : tone(0.001), now)
+    if (level !== null) told.push([now, level])
+  }
+  assert(told[0][0] >= 2000 && told[0][0] < 2100)
+  assert.equal(told.filter(([, l]) => l === 0).length, 1)
+  assert(told.at(-1)[0] < 4500 && told.at(-1)[1] === 0)
+  assert(told.length >= 12 && told.length <= 18, `${told.length} levels in two seconds`)
+  assert(told.slice(1).every(([at], i) => at - told[i][0] < 500))
+}
+
+assert.deepEqual([...cardsIn({ hand: [{ card: 3, id: 9 }], stack: [{ card: null }], x: { secret: 268435459 } })], [3, 268435459])
+
+const server = program && spawn(program, ['--listen', address, '--no-data', '--requests', '5000'], { stdio: 'ignore' })
+try {
+  for (let i = 0; program && i < 100; i++) {
+    if (await fetch(`http://${address}/health`).then(r => r.ok, () => false)) break
+    await wait(100)
+  }
+  const players = [new Player('Ann'), new Player('Ben')]
+  const [ann, ben] = players
+  await ann.online.create('Ann', { format: 'open', seats: 2, pace_ms: 0 })
+  await ben.online.join(ann.online.seat.room, 'Ben')
+  const total = { attacks: 0, skips: 0, back: 0, choices: 0 }
+  for (const [stops, autoPay] of [['useful', true], ['possible', true], ['always', false]]) {
+    for (const p of players) Object.assign(p.settings, { stops, autoPay })
+    await start(players)
+    let cuts = 0
+    const did = await play(players, async (p, step) => {
+      // A cable is cut in the middle of the game. The server does not like too many new connections.
+      if (step !== 9) return false
+      const socket = [...sockets].find(s => p.online.socket === s)
+      cuts++
+      if (program) socket.close()
+      else socket.cut()
+      await wait(1)
+      return true
+    })
+    for (const key in total) total[key] += did[key]
+    assert(cuts > 0)
+    assert.deepEqual(ann.table.log, await story(ann))
+    for (const p of players) {
+      assert(p.table.state.view.result && !p.table.log.some(l => /Player \d/.test(l)))
+      p.table.close()
+    }
+    assert.equal(ben.table.log.length, ann.table.log.length)
+    // That was another connection, which took the seat.
+    const { draws } = ann
+    await ann.online.comeBack()
+    await wait(20)
+    assert.equal(ann.draws, draws)
+  }
+  for (const key in total) assert(total[key] > 2, `${key}: ${total[key]}`)
+
+  // With full control, every step asks. Stops and skipping work as in a game alone.
+  for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
+  await start(players)
+  while (kindOf(ann.table.state?.decision ?? { kind: '' })[0] !== 'priority') {
+    for (const p of players) if (p.table.myTurnToChoose) await p.table.choose(p.table.state.decision.options[0])
+    await wait(5)
+  }
+  const { turn } = ann.table.state.view
+  ann.table.setFullControl(true)
+  await ann.table.choose(ann.table.state.decision.options[0])
+  await ann.turn()
+  assert.equal(ann.table.skipOption, undefined)
+  ann.table.setFullControl(false)
+  ann.settings.stopAt = { mine: ['end'], theirs: ['upkeep'] }
+  ann.table.run()
+  await ann.table.choose(ann.table.state.decision.options[0])
+  while (ann.table.state.view.turn === turn && await Promise.race([ann.turn(), ben.turn()])) {
+    if (ann.table.myTurnToChoose) {
+      if (ann.table.state.view.step === 'end' && ann.table.state.view.active === 0) break
+      await (ann.table.skipOption ? ann.table.skipTo() : ann.table.choose(ann.table.state.decision.options.at(-1)))
+    } else await ben.table.choose(ben.table.state.decision.options[0])
+  }
+  ann.table.concede()
+  await until('the end', () => ben.table.state.view.result)
+  // Ben won, Ann is the first player.
+  assert.equal(ben.table.state.view.result.won, 1)
+  for (const p of players) { p.table.close(); p.online.close() }
+  console.log(`ok: ${total.choices} choices on ${program ? 'the server' : 'the stand-in'}`)
+} finally {
+  server?.kill('SIGKILL')
+}
+process.exit()

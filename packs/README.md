@@ -8,6 +8,7 @@ export default {
   name: 'My cards',
   load: () => '[{"name": "Heath", ...}]',  // what `useCards` takes, or undefined for the starter set
   decks: { 'Name of the deck': '24 Heath\n36 Badger' },
+  commander: { 'Name': 'Commander\n1 Old Badger\n\nDeck\n99 Heath' },  // for rooms with commander rules, or leave it out
   pictures: {                              // leave it out to draw text cards
     printings: { Badger: 'abc' },          // which set to take the picture from
   },

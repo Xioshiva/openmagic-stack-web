@@ -1,4 +1,4 @@
-// Draws a table (game.js) into the page. Replace this file to change the look.
+// Draws a table (game.js or online-table.js) into the page. Replace this file to change the look.
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
 // left, then for each player their piles, stack and rows of cards, details and log
 // on the right.
@@ -127,17 +127,20 @@ export const pictureKey = card => (card.token ? `token ${card.id ?? card.name}` 
 
 export class View {
   /**
-   * onStops is called after the player changed settings.stopAt.
+   * onStops is called after the player changed settings.stopAt, and onDraw after the page was drawn.
+   * next: what the button after a game says, which calls onLeave.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text.
    */
-  constructor(root, { onLeave, onSave, onStops, looks }) {
+  constructor(root, { onLeave, onSave, onStops, onDraw, next = 'New game', looks }) {
     this.root = root
     this.looks = looks
     this.onLeave = onLeave
     this.onSave = onSave
     this.onStops = onStops
+    this.onDraw = onDraw
+    this.next = next
     this.previewId = null
     this.logFollows = true
     this.logTop = 0
@@ -148,10 +151,16 @@ export class View {
     this.mouse = false
     this.dragged = false
     this.redrawArrows = () => this.drawArrows()
-    this.onResize = () => { if (this.table) this.fit(); this.drawArrows() }
+    this.onResize = () => {
+      if (!this.table) return
+      this.fit()
+      this.drawArrows()
+      this.scrollLog(this.log.scrollTop)
+    }
     addEventListener('resize', this.onResize)
     addEventListener('scroll', this.redrawArrows)
     this.onKey = e => {
+      if (document.querySelector('dialog[open]')) return
       if (e.key === 'Escape') return this.closeMenu()
       if (e.key === 'Tab') this.mouse = false
       const plain = !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey
@@ -455,7 +464,12 @@ export class View {
   /** For changes that do not come from the game, such as new pictures. */
   drawSoon() {
     clearTimeout(this.redraw)
-    this.redraw = setTimeout(() => this.root.contains(this.preview) && !this.dragged && this.draw(this.table), 50)
+    this.redraw = setTimeout(() => {
+      if (!this.root.contains(this.preview)) return
+      // Not under the player's hands.
+      if (this.menu || this.dragged) return this.drawSoon()
+      this.draw(this.table)
+    }, 50)
   }
 
   // ---- Drawing ----
@@ -474,6 +488,7 @@ export class View {
       this.logFollows = this.log.scrollHeight - logTop - this.log.clientHeight < 40
     }
     const { id: focus, key } = document.activeElement?.dataset ?? {}
+    const across = this.root.querySelector('.others')?.scrollLeft ?? 0
 
     this.drawn = new Set()
     const areas = others.map(id => this.area(id))
@@ -490,26 +505,48 @@ export class View {
       this.arrows))
     this.lives = view.players.map(p => p.life)
 
-    for (const f of this.root.querySelectorAll('.field, .hand')) f.addEventListener('scroll', this.redrawArrows)
+    for (const f of this.root.querySelectorAll('.field, .hand, .others')) f.addEventListener('scroll', this.redrawArrows)
     if (focus) this.root.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true })
     if (key) this.root.querySelector(`[data-key="${key}"]`)?.focus({ preventScroll: true })
     this.showPreview(this.previewId)
-    this.log.scrollTop = this.logFollows ? this.log.scrollHeight : logTop
-    this.logTop = this.log.scrollTop
+    // More than three opponents may not fit next to each other. Whoever's turn it is comes into view then.
+    const row = this.root.querySelector('.others')
+    row.scrollLeft = across
+    const active = this.turn !== view.turn && row.querySelector('.active')
+    if (active) row.scrollLeft += active.getBoundingClientRect().left - row.getBoundingClientRect().left
+    this.turn = view.turn
+    this.scrollLog(logTop)
     this.fit()
     this.drawArrows()
+    this.onDraw?.()
+  }
+
+  /** To the end, or back to `top` if the player scrolled up. */
+  scrollLog(top) {
+    this.log.scrollTop = this.logFollows ? this.log.scrollHeight : top
+    this.logTop = this.log.scrollTop
   }
 
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
   fit() {
     const small = matchMedia('(max-width: 820px)').matches
-    for (const field of this.root.querySelectorAll('.field')) {
+    const fields = [...this.root.querySelectorAll('.field')].map(field => {
       const rows = Math.max(2, field.querySelectorAll('.row').length)
-      let size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
-      const set = () => field.style.setProperty('--card-h', `${Math.floor(size)}px`)
-      set()
-      while (!small && size > 50 && field.scrollHeight > field.clientHeight + 1) { size *= 0.93; set() }
+      const size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
+      return { field, size, fits: small ? size : 50, high: size }
+    })
+    const show = size => { for (const f of fields) f.field.style.setProperty('--card-h', `${Math.floor(f[size])}px`) }
+    // Tries the middle between what fits and what does not. All fields at once, because the
+    // browser lays out the whole page before it tells a size.
+    while (!small && fields.some(f => f.high - f.fits > 5)) {
+      show('size')
+      const full = fields.map(({ field }) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1)
+      fields.forEach((f, i) => {
+        f[full[i] ? 'high' : 'fits'] = f.size
+        f.size = (f.fits + f.high) / 2
+      })
     }
+    show('fits')
     const overlap = (zone, side, start, end) => {
       const cards = [...zone.children]
       if (cards.length < 2) return
@@ -791,7 +828,7 @@ export class View {
     const { table } = this
     const { view, decision } = this.state
     const { fullControl } = table.settings
-    const plays = !table.bots[0]
+    const plays = !table.watching
     const now = steps.indexOf(view.step)
     const canGo = Boolean(table.skipOption)
     const go = canGo && kindOf(decision)[0] === 'declare_attackers' ? 'Go on without attacking to' : 'Go on to'
@@ -882,22 +919,23 @@ export class View {
     const { table } = this
     const { view, names } = this.state
     const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
-    const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.bots[0] ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
+    const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.watching ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
     const text = message => h('p', { role: 'status' }, turn, symbols(message))
     if (view.result) {
       const won = view.result.won
-      const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.bots[0] ? 'You win!' : `${names[won]} wins.`
-      return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, 'New game')))
+      const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.watching ? 'You win!' : `${names[won]} wins.`
+      return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, this.next)))
     }
     const { settings } = table
     const full = settings.fullControl ? '.full' : ''
-    const control = table.bots[0] ? null : h('button.switch', {
+    const control = table.watching ? null : h('button.switch', {
       role: 'switch', 'aria-checked': Boolean(settings.fullControl), 'data-key': 'full control',
       title: 'While this is on, the game asks you at every chance to act and passes nothing for you. Key: F',
       ...this.toggle(() => table.setFullControl(!settings.fullControl)),
     }, h('i'), 'Full control')
     if (!table.myTurnToChoose) {
-      return h(`div.prompt${full}`, {}, control, text(view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`))
+      const waits = view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`
+      return h(`div.prompt${full}`, {}, control, text(table.note ?? waits))
     }
 
     const [kind] = kindOf(this.state.decision)
@@ -975,7 +1013,9 @@ export class View {
   /** The log. Names of cards show their picture. */
   messages() {
     const { names } = this.state
-    if (!this.linked) {
+    // In a game on a server, the pictures come one after the other.
+    if (this.linkedCards !== this.looks.pictures.size) {
+      this.linkedCards = this.looks.pictures.size
       const cards = [...this.looks.pictures.keys()].filter(k => !k.startsWith('token '))
       const safe = [...names, ...cards].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       this.linked = new RegExp(`(?<![\\p{L}\\d])(${safe.join('|')})(?![\\p{L}\\d])`, 'u')
@@ -1001,7 +1041,9 @@ export class View {
     const { view } = this.state
     const option = (value, label, current) => h('option', { value, selected: value === String(current) }, label)
     const changed = () => { this.table.run() }
-    const leave = view.result || this.table.bots[0] || view.players[view.viewer].lost
+    const leave = view.result || this.table.watching || view.players[view.viewer].lost
+    // The bar above such a game has what is missing here.
+    const { online } = this.table
     return h('div.tools', {},
       this.looks.failed ? h('p.problem', {}, 'The card pictures did not load here. Open this file in your normal browser, with internet.') : null,
       h('details', { open: this.optionsOpen },
@@ -1010,15 +1052,16 @@ export class View {
           option('useful', 'at useful moments', settings.stops),
           option('possible', 'whenever I can act', settings.stops),
           option('always', 'at every step', settings.stops))),
-        h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value) } },
+        online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value) } },
           option('900', 'slow', settings.delay), option('400', 'normal', settings.delay), option('0', 'instant', settings.delay))),
         h('label', {}, h('input', { type: 'checkbox', checked: settings.autoPay, onchange: e => { settings.autoPay = e.target.checked; changed() } }), ' Pay mana for me'),
         Object.keys(this.table.guests).length
           ? h('label', {}, h('input', { type: 'checkbox', checked: settings.reasons, onchange: e => { settings.reasons = e.target.checked } }), ' Show what the AI thinks')
           : null,
-        h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
+        // It holds all hidden cards, so a server hands it out after the game.
+        online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
-      leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.table.concede() }, 'Concede'))
+      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.table.concede() }, 'Concede'))
   }
 
   /** Arrows from blockers to attackers, and from spells and attackers to what they aim at. */

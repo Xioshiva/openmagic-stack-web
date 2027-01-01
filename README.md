@@ -1,6 +1,6 @@
 # OpenMagic Stack: browser interface
 
-A small web page to play test games against one or more bots, with the rules engine
+A small web page to play test games against one or more bots, or with other people, with the rules engine
 [OpenMagic Stack](https://github.com/Xioshiva/openmagic-stack). Plain JavaScript and CSS, no
 dependencies. It uses the engine only through the JSON messages in
 [engine/docs/SESSION.md](https://github.com/Xioshiva/openmagic-stack/blob/main/docs/SESSION.md),
@@ -53,6 +53,31 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 
+## Playing with others
+
+Two to six people can play together, with bots in free seats. One of you runs the
+[game server](https://github.com/Xioshiva/openmagic-stack-online). It can hand out this page, too, so
+that the others only need a browser:
+
+```sh
+online-server --web path/to/openmagic-stack-web
+```
+
+The page as one file works as well: choose **Play with others** and type the address of the server.
+
+- Whoever makes the room is its host and gives its code, or the link, to the others. The host chooses the
+  deck rules and the time limit, puts bots into free seats, and starts the game.
+- Everybody chooses a deck of this page or pastes their own list, and says that they are ready.
+- If the connection is lost, the page comes back by itself, also after you load it again. Meanwhile,
+  the host can let a bot play for whoever is away.
+- **Let a bot play for me** is for a short break. You go on yourself whenever you like.
+
+The page carries no sound. If you talk in another program meanwhile, turn on **Show others when I speak**: then
+your name lights up for everybody while you speak. The page measures in your browser how loud your microphone
+is, and sends only that number. Browsers allow this only on pages with https, on `localhost`, and in files that you open.
+With **Key for a voice program**, the host can let a program tell who speaks, such as a Discord bot in
+the voice channel. Then nobody has to turn on anything.
+
 ## Files
 
 | File | What it does |
@@ -60,11 +85,17 @@ The engine enforces the rules, so you never move cards or count life yourself.
 | `game.js` | Runs a game: messages, bots, when to ask the player. Knows nothing about the page |
 | `view.js`, `icons.js`, `style.css` | Draw the game. Replace these for your own graphics |
 | `main.js` | Start screen, and connects the parts |
+| `online.js` | The connection to a game server. A copy, see below |
+| `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
+| `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
+| `voice.js` | Measures how loud somebody speaks |
+| `storage.js` | What the browser remembers |
 | `start.js` | Starts the page. Replace it to add players of your own |
 | `packs/` | The cards and decks to choose from. Each pack can be taken out, see [its README](packs/README.md) |
 | `pictures.js` | Looks up card pictures on Scryfall for packs that ask for them |
 | `engine/` | The engine, as a git submodule at the commit that this page was tested with |
 | `test.mjs` | Plays whole games through `game.js`: `node test.mjs` |
+| `test-online.mjs` | Plays whole games with others, on a small server written in JavaScript: `node test-online.mjs`. With the path of a real server after it, on that one |
 
 This repository holds no card art and no official symbols. Please keep it that way.
 Pictures of real cards come from Scryfall while you play, so they need internet.
@@ -87,6 +118,17 @@ git commit -m "Use a newer engine" engine
 ```
 
 A kind of question that the page does not know is shown with its text and its options.
+
+The game server has an engine of its own, which can be newer than this one.
+
+## A newer `online.js`
+
+It belongs to the game server, so change it there. To get a newer copy, with both repositories next to each other:
+
+```sh
+{ head -1 online.js; cat ../openmagic-stack-online/clients/js/online.js; } > new.js && mv new.js online.js
+node test-online.mjs
+```
 
 ## License
 

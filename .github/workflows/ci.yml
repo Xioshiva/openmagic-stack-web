@@ -21,5 +21,8 @@ jobs:
           PATH="$RUNNER_TEMP/$name:$PATH" engine/crates/wasm/build.sh web
       - name: Play games without a page
         run: node test.mjs
+      # On a stand-in for the game server, which needs nothing but the engine from above.
+      - name: Play games with others
+        run: node test-online.mjs
       - name: Make the page as one file
         run: ./bundle.sh "$RUNNER_TEMP/game.html"

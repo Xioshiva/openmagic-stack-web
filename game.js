@@ -19,8 +19,20 @@ export const steps = [
   'first_strike_damage', 'combat_damage', 'end_combat', 'postcombat_main', 'end', 'cleanup',
 ]
 
+/**
+ * The definition of a card, or of one of its sides. The highest bits of a card number say which
+ * side is up: 0 is the card itself, 1 the first of its `faces`. `read` finds a card by the rest.
+ */
+export function definitionOf(number, read) {
+  const front = number & 0xfffffff
+  // The last sixteen numbers stand for face-down cards, see `FaceDown::card` in the engine.
+  if (front >= 0xffffff0) return { name: '', types: ['creature'], power: 2, toughness: 2, text: 'Face down.' }
+  const card = read(front)
+  return card.faces?.[(number >>> 28) - 1] ?? card
+}
+
 /** Where the game is on the way to `skip`: "before", "there", or "past" it. */
-function progress(view, skip) {
+export function progress(view, skip) {
   if (skip?.turn !== view.turn) return 'past'
   if (!skip.step) return 'before'
   const left = steps.indexOf(skip.step) - steps.indexOf(view.step)
@@ -80,12 +92,46 @@ export function autoChoice(state, settings, skip) {
   return useful.includes(view.step) ? undefined : pass
 }
 
+/** What the view can ask a table, whether the game runs on this computer or on a server. */
+export class AnyTable {
+  withNames(text, names = this.state.names) {
+    return text.replace(/Player (\d+)/g, (all, n) => names[n - 1] ?? all).replace(/ #\d+/g, '')
+  }
+
+  /** The attacks that are left to declare. Empty when the player has to say what to attack. */
+  get attacks() {
+    if (!this.myTurnToChoose) return []
+    const all = this.state.decision.options.filter(o => o.choice.attack)
+    const goals = new Set(all.map(o => JSON.stringify(o.choice.attack.defender)))
+    return goals.size === 1 ? all : []
+  }
+
+  /** The answer to the question on the table that goes on without doing anything, if skipping can start here. */
+  get skipOption() {
+    if (!this.myTurnToChoose || this.settings.fullControl) return undefined
+    const { view, decision, seat } = this.state
+    const [kind] = kindOf(decision)
+    if (kind === 'priority') return find(decision.options, 'pass')
+    // Once somebody attacks, "done" means the attack.
+    const attacks = fighters(view, decision.acts_for ?? seat).length
+    return kind === 'declare_attackers' && !attacks ? find(decision.options, 'done') : undefined
+  }
+
+  /** Whoever does something, attacks or blocks wants to see what comes of it. */
+  endsSkip(option) {
+    const { view, decision } = this.state
+    const priority = kindOf(decision)[0] === 'priority'
+    const acts = priority ? option.choice !== 'pass' : ['attack', 'block'].includes(choiceOf(option)[0])
+    return acts || progress(view, this.skip) === 'there'
+  }
+}
+
 const wait = ms => new Promise(done => setTimeout(done, ms))
 
 /** A guest that takes longer than this for one decision is passed over, in milliseconds. */
 const patience = 300_000
 
-export class Table {
+export class Table extends AnyTable {
   /**
    * engine: the module from engine/crates/wasm/build.sh, already initialised.
    * setup: {format, seed, seats}, as in engine/docs/SESSION.md. We look from seat 0.
@@ -98,6 +144,7 @@ export class Table {
    * `guest.close()`, if there is one, is called when the player leaves.
    */
   constructor(engine, setup, settings, onChange, guests = {}) {
+    super()
     this.setup = setup
     this.game = new engine.GameSession(JSON.stringify(setup))
     this.bots = setup.seats.map(s => Boolean(s.bot))
@@ -116,9 +163,14 @@ export class Table {
     this.ask({ type: 'look' })
   }
 
+  /** True when a bot decides for the player. */
+  get watching() {
+    return this.bots[0]
+  }
+
   /** True when the player has to decide now. */
   get myTurnToChoose() {
-    return !this.running && !this.bots[0] && Boolean(this.state.decision)
+    return !this.running && !this.watching && Boolean(this.state.decision)
   }
 
   /** Sends a request. Returns whether something worth showing happened. */
@@ -136,26 +188,11 @@ export class Table {
     return lines.length > 0
   }
 
-  withNames(text) {
-    return text.replace(/Player (\d+)/g, (all, n) => this.state.names[n - 1] ?? all).replace(/ #\d+/g, '')
-  }
-
   choose(option) {
     if (!this.myTurnToChoose) return
-    // Whoever does something, attacks or blocks wants to see what comes of it.
-    const priority = kindOf(this.state.decision)[0] === 'priority'
-    const acts = priority ? option.choice !== 'pass' : ['attack', 'block'].includes(choiceOf(option)[0])
-    if (acts || progress(this.state.view, this.skip) === 'there') this.skip = null
+    if (this.endsSkip(option)) this.skip = null
     this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
     return this.run()
-  }
-
-  /** The attacks that are left to declare. Empty when the player has to say what to attack. */
-  get attacks() {
-    if (!this.myTurnToChoose) return []
-    const all = this.state.decision.options.filter(o => o.choice.attack)
-    const goals = new Set(all.map(o => JSON.stringify(o.choice.attack.defender)))
-    return goals.size === 1 ? all : []
   }
 
   /** The engine ends the declaration when no attacker is left to add. */
@@ -172,17 +209,6 @@ export class Table {
     if (!this.myTurnToChoose) return
     this.ask({ type: 'take_back', revision: this.state.revision })
     return this.run()
-  }
-
-  /** The answer to the question on the table that goes on without doing anything, if skipping can start here. */
-  get skipOption() {
-    if (!this.myTurnToChoose || this.settings.fullControl) return undefined
-    const { view, decision, seat } = this.state
-    const [kind] = kindOf(decision)
-    if (kind === 'priority') return find(decision.options, 'pass')
-    // Once somebody attacks, "done" means the attack.
-    const attacks = fighters(view, decision.acts_for ?? seat).length
-    return kind === 'declare_attackers' && !attacks ? find(decision.options, 'done') : undefined
   }
 
   /**
