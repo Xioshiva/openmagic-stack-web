@@ -41,6 +41,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **My own list** takes a deck list as other programs and websites write it, with set codes, foil marks and
   categories. Below the field, the page says what it read. It can't load a deck from a link, because browsers
   let a page read other websites only if those allow it.
+- When you scry or surveil, or put several cards back into a library, drag the cards into the
+  order you like, or down to the bottom or the graveyard, and confirm once. The buttons under
+  the cards do the same, and so do the arrow keys.
 - Point at a card to read it. Space presses the main button.
 - The rules give you a chance to act at every step. Under Options, **Ask me** sets how often the
   page stops for that. "At useful moments" stops in your main phases, in combat, at

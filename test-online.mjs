@@ -201,9 +201,9 @@ class Player {
   }
 }
 
-const list = starter.decks['Red and green: creatures and burn']
+const lists = { fight: starter.decks['Red and green: creatures and burn'], study: '30 Island\n30 Deep Study' }
 
-async function start(players) {
+async function start(players, list = lists.fight) {
   const before = players[0].game
   for (const p of players) await p.online.request('deck', { list })
   if (program) for (const p of players) await p.online.request('ready', { ready: true })
@@ -244,6 +244,51 @@ async function play(players, each = () => {}) {
   }
   await Promise.all(players.map(person))
   return did
+}
+
+/**
+ * Ann scries: one answer for both cards, which goes out as several messages. Nothing is drawn in
+ * between, and then she draws the cards that she kept on top.
+ */
+async function scry(players) {
+  const [ann, ben] = players
+  await start(players, lists.study)
+  const ways = [[[1, 0], []], [[0], [1]], [[], [1, 0]], [[0, 1], []]]
+  while (ways.length) {
+    await wait(1)
+    if (ben.table.myTurnToChoose) await ben.table.choose(easy(ben.table))
+    const { table } = ann
+    if (!table.myTurnToChoose) continue
+    if (!table.toOrder) {
+      const { options } = table.state.decision
+      await table.choose(options.find(o => o.choice.play_land || o.choice.cast) ?? easy(table))
+      assert.equal(table.error, null)
+      continue
+    }
+    const { cards, away } = table.toOrder
+    assert.deepEqual([away, cards.length], ['bottom', 2])
+    const { view } = table.state
+    const nameOf = id => view.looking_at.find(c => c.id === id).now.name
+    const [stay, go] = ways.shift().map(list => list.map(i => cards[i]))
+    const { draws } = ann
+    const done = table.putBack(stay, go)
+    // Another click while the answers are on their way does nothing.
+    table.putBack(go, stay)
+    await done
+    assert.deepEqual([table.error, ann.draws], [null, draws + 1])
+    const drawn = table.state.view.hand.slice(view.hand.length).map(c => c.now.name)
+    assert.equal(drawn.length, 2)
+    assert.deepEqual(drawn.slice(0, stay.length), stay.map(nameOf))
+  }
+  ann.table.concede()
+  await until('the end', () => players.every(p => p.table.state.view.result))
+  for (const p of players) p.table.close()
+}
+
+/** An answer that does as little as possible. */
+const easy = table => {
+  const { options } = table.state.decision
+  return options.find(o => ['pass', 'auto_pay', 'keep', 'done'].includes(o.choice)) ?? options[0]
 }
 
 /** The log as the whole game gives it. */
@@ -324,6 +369,9 @@ try {
     assert.equal(ann.draws, draws)
   }
   for (const key in total) assert(total[key] > 2, `${key}: ${total[key]}`)
+
+  for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
+  await scry(players)
 
   // With full control, every step asks. Stops and skipping work as in a game alone.
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })

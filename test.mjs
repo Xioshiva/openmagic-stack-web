@@ -168,6 +168,62 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   assert.notEqual(kind(), 'look')
 }
 
+// Cards that go into a library: one answer says the order of all, and what goes to the bottom or the graveyard.
+{
+  const spell = (name, ...effects) => ({ name, cost: '{0}', types: ['sorcery'], spell: { effects: [{ scry: 99 }, ...effects, { scry: 99 }] } })
+  const back = more => [{ look_at: { top_cards: { count: 4 } } }, { put_on_library: { what: 'last', ...more } }]
+  const spells = [
+    [spell('Scry Four', { scry: 4 }), 'bottom'], [spell('Surveil Four', { surveil: 4 }), 'graveyard'],
+    [spell('Put Back', ...back()), null], [spell('Put Below', ...back({ bottom: true })), null],
+  ]
+  engine.useCards(JSON.stringify([cards[0], ...spells.map(([card]) => card)]))
+  const ways = [[[], [0, 1, 2, 3]], [[2, 0, 3, 1], []], [[3, 1], [2, 0]], [[1], [3, 0, 2]], [[0, 1, 2, 3], []]]
+  for (const [{ name }, place] of spells) {
+    const deck = { main: [['Forest', 30], [name, 30]] }
+    const table = new Table(engine, { format: 'open', seed: 2, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }, { delay: 0, ...settings }, () => {})
+    await table.run()
+    /** Goes on until the spell asks. */
+    const cast = async () => {
+      for (let i = 0; !table.toOrder; i++) {
+        assert(i < 300, name)
+        const { options } = table.state.decision
+        await table.choose(options.find(o => o.choice.cast) ?? options.find(o => ['pass', 'done', 'keep'].includes(o.choice)) ?? options[0])
+      }
+    }
+    const nameNow = id => table.state.view.looking_at.find(c => c.id === id).now.name
+    let times = 0
+    for (let i = 0; times < 2 * ways.length; i++) {
+      assert(i < 40, name)
+      await cast()
+      const before = table.toOrder.cards
+      const names = new Map(before.map(id => [id, nameNow(id)]))
+      assert.equal(before.length, table.state.view.players[0].library_size)
+      await table.putBack(before)
+      // Nobody is asked for the order of equal cards.
+      if (kindOf(table.state.decision)[0] === 'look') await table.choose(table.state.decision.options[0])
+      if (table.toOrder.cards.length !== 4) {
+        await table.putBack(table.toOrder.cards)
+        continue
+      }
+      const { cards, away } = table.toOrder
+      assert.equal(away, place)
+      assert.deepEqual(cards, before.slice(0, 4))
+      const [stay, go] = (place ? ways : [[[3, 1, 0, 2], []], [[0, 1, 2, 3], []]])[times++ % (place ? 5 : 2)].map(list => list.map(n => cards[n]))
+      // This answers the one question, and not the next one of the same kind.
+      await table.putBack(stay, go)
+      assert.equal(table.error, null)
+      const rest = before.slice(4)
+      const after = { bottom: [...stay, ...rest, ...go], graveyard: [...stay, ...rest] }[place] ?? (name === 'Put Back' ? [...stay, ...rest] : [...rest, ...stay])
+      const now = table.toOrder.cards
+      if (place) assert.deepEqual(now, after, `${name}: ${stay} / ${go}`)
+      // Here they count as new cards afterwards.
+      else assert.deepEqual(now.map(nameNow), after.map(id => names.get(id)), `${name}: ${stay}`)
+      await table.putBack(now)
+      assert.notEqual(table.state.decision.kind, 'to_bottom')
+    }
+  }
+}
+
 // The same in whole games. Ann never casts anything, so all questions come from the settings.
 {
   engine.useCards()

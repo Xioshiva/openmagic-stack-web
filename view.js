@@ -147,6 +147,9 @@ export class View {
     this.menu = null
     this.open = null
     this.optionsOpen = false
+    /** Cards that the player puts in order, see `readOrder`, and the one that they drag. */
+    this.order = null
+    this.held = null
     this.lives = []
     this.mouse = false
     this.dragged = false
@@ -171,7 +174,7 @@ export class View {
       const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
       if (e.key !== ' ' || e.target.closest?.(busy)) return
       e.preventDefault()
-      this.root.querySelector('.prompt .main')?.click()
+      this.root.querySelector('.prompt .main, .window .main')?.click()
     }
     addEventListener('keydown', this.onKey)
     this.onOutside = e => {
@@ -206,7 +209,8 @@ export class View {
     this.byObject = new Map()
     this.byPlayer = new Map()
     this.plain = []
-    if (!table.myTurnToChoose) return
+    this.ordering = this.readOrder()
+    if (!table.myTurnToChoose || this.ordering) return
     const add = (map, key, option) => map.set(key, [...(map.get(key) ?? []), option])
     const [kind] = kindOf(this.state.decision)
     for (const option of this.state.decision.options) {
@@ -216,6 +220,19 @@ export class View {
       else if (playerOf(option) !== undefined) add(this.byPlayer, playerOf(option), option)
       else this.plain.push(option)
     }
+  }
+
+  /**
+   * What the player has done so far with the `cards` that they put in order: {top, away, place}, ids
+   * from the top of the library down. It lasts while the page is drawn anew for the same question.
+   * Returns whether there is such a question now.
+   */
+  readOrder() {
+    const asked = this.table.toOrder
+    if (!asked?.cards.every(id => this.find(id))) return false
+    const key = `${this.state.revision} ${asked.cards}`
+    if (this.order?.key !== key) this.order = { key, cards: asked.cards, place: asked.away, top: asked.cards, away: [] }
+    return true
   }
 
   /** What the engine says about a way to cast a card: {side, by, price...}. */
@@ -343,9 +360,18 @@ export class View {
       case 'discard': return 'Choose a card to discard.'
       case 'sacrifice': return 'Choose a permanent to sacrifice.'
       case 'search': return 'Choose a card from your library.'
-      case 'to_bottom': return 'Choose cards to put on the bottom of the library.'
-      case 'to_graveyard': return 'Choose cards to put into the graveyard.'
-      case 'order_top': return 'Put cards back on top. The last one you pick ends up on top.'
+      case 'to_bottom': case 'to_graveyard': case 'order_top': {
+        if (this.ordering) {
+          const { top, away, place } = this.order
+          const one = top.length + away.length === 1
+          return [one ? 'Keep the card on top' : 'Put the cards in order', place && `, or send ${one ? 'it' : 'some'} to the ${place}`, '.'].filter(Boolean).join('')
+        }
+        return {
+          to_bottom: 'Choose cards to put on the bottom of the library.',
+          to_graveyard: 'Choose cards to put into the graveyard.',
+          order_top: 'Put the cards in order. The last one you pick ends up on top.',
+        }[kind]
+      }
       case 'choose_to_manifest': return 'Choose which card enters the battlefield face down. The other one goes to your graveyard.'
       case 'ring_bearer': return 'The Ring tempts you. Choose your Ring-bearer.'
       case 'venture': return info.enter ? 'Which dungeon do you enter?' : 'Which room do you go to?'
@@ -604,7 +630,8 @@ export class View {
     const exile = view.exile.filter(c => c.owner === seat)
     // Some cards let a player see the top of a library. Cards to choose from come in a window.
     const [kind] = this.state.decision ? kindOf(this.state.decision) : []
-    const shown = view.looking_at.filter(c => c.zone === 'library' && c.owner === seat && (kind === 'priority' || !this.byObject.has(c.id)))
+    const inWindow = id => this.byObject.has(id) || (this.ordering && this.order.cards.includes(id))
+    const shown = view.looking_at.filter(c => c.zone === 'library' && c.owner === seat && (kind === 'priority' || !inWindow(c.id)))
     const piles = [
       this.pile('Library', p.library_size, shown.slice(0, 1), seat),
       h('div.hand-size', { title: `${p.hand_size} cards in hand` }, icon('hand'), p.hand_size),
@@ -692,7 +719,8 @@ export class View {
     return h('div.group', {}, attached.map(c => this.withAttachments(c)), this.card(card))
   }
 
-  card(card) {
+  /** onclick: what a click does, if it is not one of the options. */
+  card(card, onclick) {
     this.drawn.add(card.id)
     const { view } = this.state
     const options = this.byObject.get(card.id)
@@ -708,7 +736,7 @@ export class View {
     const el = h(`button.${classes.filter(Boolean).join('.')}`, {
       'data-id': card.id,
       'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...state].filter(Boolean).join(', '),
-      onclick: () => { if (this.dragged) return; this.showPreview(card.id); if (options) this.pick(options, el) },
+      onclick: () => { if (this.dragged) return; this.showPreview(card.id); if (onclick) onclick(); else if (options) this.pick(options, el) },
       oncontextmenu: e => { e.preventDefault(); this.showPreview(card.id); if (options) this.pick(options, el, true) },
       onpointerdown: e => { this.dragged = false; if (card.zone === 'hand' && options) this.drag(e, el, options) },
       onmouseenter: () => this.showPreview(card.id),
@@ -999,6 +1027,7 @@ export class View {
         return h('div.same', {}, this.card(card), count > 1 ? `${count} of these` : null)
       }).concat(seen.map(c => this.card(c)))))
     }
+    if (this.ordering) found.push(this.orderWindow())
     if (this.open) {
       const { seat, label } = this.open
       const p = view.players[seat]
@@ -1008,6 +1037,134 @@ export class View {
       else this.open = null
     }
     return found.length ? h('div.windows', {}, found) : null
+  }
+
+  /** Cards that go into a library: the player drags them into order, or away, and confirms once. */
+  orderWindow() {
+    const { top, away, place } = this.order
+    const one = top.length + away.length === 1
+    const owner = this.find([...top, ...away][0]).owner
+    const whose = owner === this.state.view.viewer ? 'your' : `${this.state.names[owner]}'s`
+    const zone = (name, label, hint, ids) => {
+      const el = h('section.zone', { 'data-zone': name, 'aria-label': label },
+        h('p', {}, h('strong', {}, label), hint ? ` ${hint}` : null),
+        h('div.cards', {}, ids.map((id, i) => this.orderSlot(id, name, i, ids.length))))
+      // A zone that loses a row of cards must not pull the other one away from under the mouse.
+      if (this.held !== null) el.style.minHeight = `${this.heights[name]}px`
+      return el
+    }
+    return h('section.window.order', { 'aria-label': this.question() },
+      h('header', {}, h('h2', {}, this.question())),
+      // After some effects the cards go to the bottom, and the engine does not say so.
+      place
+        ? zone('top', `On top of ${whose} library`, one ? '' : '(the left card is the top one)', top)
+        : zone('top', `In ${whose} library`, '(the left card lies highest)', top),
+      place ? zone('away', place === 'bottom' ? `On the bottom of ${whose} library` : `In ${whose} graveyard`, place === 'bottom' && !one ? '(the right card is the lowest)' : '', away) : null,
+      h('footer', {},
+        h('p.small', {}, 'Drag the cards, or use the buttons.'),
+        h('button.main', { onclick: () => this.confirmOrder(), 'data-key': 'confirm' }, 'Confirm')))
+  }
+
+  /** One of those cards, with buttons that do the same as dragging it. */
+  orderSlot(id, zone, i, n) {
+    const { place } = this.order
+    const other = zone === 'top' ? 'away' : 'top'
+    const move = (to, at) => () => { this.moveInOrder(id, to, at); this.drawOrder() }
+    const across = place && move(other, Infinity)
+    const card = this.card(this.find(id), across)
+    const where = { top: 'on top', bottom: 'for the bottom', graveyard: 'for the graveyard' }[zone === 'top' ? 'top' : place]
+    card.setAttribute('aria-label', `${card.getAttribute('aria-label')}. Number ${i + 1} of ${n} ${where}`)
+    card.dataset.key = `order ${id}`
+    card.addEventListener('pointerdown', e => this.dragInOrder(e, id))
+    card.addEventListener('keydown', e => {
+      const go = { ArrowLeft: i > 0 && move(zone, i - 1), ArrowRight: i < n - 1 && move(zone, i + 1), ArrowDown: zone === 'top' && across, ArrowUp: zone === 'away' && across }[e.key]
+      if (!go) return
+      e.preventDefault()
+      go()
+    })
+    const name = this.nameOf(id)
+    const button = (sign, label, key, onclick) => h('button', { title: label, 'aria-label': `${name}: ${label}`, 'data-key': `${key} ${id}`, disabled: !onclick, ...(onclick && { onclick }) }, sign)
+    return h(`div.slot${this.held === id ? '.held' : ''}`, { 'data-slot': id }, card, h('div.moves', {},
+      button('◀', 'To the left', 'left', i > 0 && move(zone, i - 1)),
+      place ? button(zone === 'top' ? title(place) : 'Top', zone === 'top' ? `To the ${place}` : 'Back on top', 'across', across) : null,
+      button('▶', 'To the right', 'right', i < n - 1 && move(zone, i + 1))))
+  }
+
+  moveInOrder(id, zone, at) {
+    const { order } = this
+    for (const z of ['top', 'away']) order[z] = order[z].filter(x => x !== id)
+    order[zone].splice(at, 0, id)
+  }
+
+  /** Draws only that window anew, and leaves the focus where it was. */
+  drawOrder() {
+    const old = this.root.querySelector('.window.order')
+    if (!old) return
+    const [kind, id] = (document.activeElement?.dataset.key ?? '').split(' ')
+    old.replaceWith(this.orderWindow())
+    const find = key => this.root.querySelector(`.order [data-key="${key}"]:enabled`)
+    if (id) (find(`${kind} ${id}`) ?? find(`order ${id}`))?.focus({ preventScroll: true })
+  }
+
+  confirmOrder() {
+    this.open = null
+    this.table.putBack(this.order.top, this.order.away)
+  }
+
+  /** The place for a card that is held here: the nearest zone, before the first card that lies further on. */
+  placeAt(x, y, id) {
+    const far = ({ left, right, top, bottom }) => Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
+    const [zone] = [...this.root.querySelectorAll('[data-zone]')].sort((a, b) => far(a.getBoundingClientRect()) - far(b.getBoundingClientRect()))
+    const before = [...zone?.querySelectorAll('.slot') ?? []].filter(el => {
+      const r = el.getBoundingClientRect()
+      return el.dataset.slot !== String(id) && (y > r.bottom || (y >= r.top && x > r.left + r.width / 2))
+    })
+    return zone && [zone.dataset.zone, before.length]
+  }
+
+  /** Mouse, pen or finger. The other cards make room while this one is on its way. */
+  dragInOrder(start, id) {
+    this.dragged = false
+    if (start.button !== 0 || this.held !== null) return
+    const { order } = this
+    const before = { top: order.top, away: order.away }
+    const box = start.currentTarget.getBoundingClientRect()
+    let ghost = null
+    const move = e => {
+      if (e.pointerId !== start.pointerId || this.order !== order || !this.ordering) return
+      const [x, y] = [e.clientX - start.clientX, e.clientY - start.clientY]
+      if (!ghost) {
+        if (Math.hypot(x, y) < 8) return
+        this.dragged = true
+        this.held = id
+        this.heights = Object.fromEntries([...this.root.querySelectorAll('[data-zone]')].map(z => [z.dataset.zone, z.offsetHeight]))
+        // What the finger or the mouse has touched is drawn anew on the way, this is not.
+        this.root.setPointerCapture(e.pointerId)
+        ghost = h('div.ghost', { inert: true }, this.card(this.find(id)))
+        Object.assign(ghost.style, { left: `${box.left}px`, top: `${box.top}px` })
+        ghost.style.setProperty('--card-h', `${box.height}px`)
+        document.body.append(ghost)
+        this.drawOrder()
+      }
+      ghost.style.translate = `${x}px ${y}px`
+      const [zone, at] = this.placeAt(e.clientX, e.clientY, id) ?? []
+      if (!zone || order[zone][at] === id) return
+      this.moveInOrder(id, zone, at)
+      this.drawOrder()
+    }
+    const stop = e => {
+      if (e.type === 'keydown' ? e.key !== 'Escape' : e.pointerId !== start.pointerId) return
+      for (const [type, f] of Object.entries(heard)) removeEventListener(type, f)
+      if (!ghost) return
+      ghost.remove()
+      this.held = null
+      if (e.type !== 'pointerup') Object.assign(order, before)
+      this.drawOrder()
+      // The click event of this drag comes right after this.
+      setTimeout(() => { this.dragged = false })
+    }
+    const heard = { pointermove: move, pointerup: stop, pointercancel: stop, keydown: stop }
+    for (const [type, f] of Object.entries(heard)) addEventListener(type, f)
   }
 
   /** The log. Names of cards show their picture. */
