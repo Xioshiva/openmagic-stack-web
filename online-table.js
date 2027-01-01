@@ -1,0 +1,209 @@
+// A game on a server (online.js), with the same outside as Table in game.js, so that the view
+// draws both. The server runs the bots and passes for the player, as `settings` say.
+// Nothing here knows about the page.
+import { AnyTable, progress } from './game.js'
+
+/** A short wait is not worth a word on the page, in milliseconds. */
+const SHORT = 400
+/** How long to wait for what a card says before the game is drawn without it. */
+const PATIENCE = 2000
+const wait = ms => new Promise(done => setTimeout(done, ms))
+
+/** What an error says, as the beginning of a sentence. */
+export const sentence = e => `${e.message[0]?.toUpperCase() ?? ''}${e.message.slice(1).replace(/\.$/, '')}`
+
+/** The numbers of all cards in a view. */
+export function cardsIn(view) {
+  const found = new Set()
+  const look = value => {
+    if (typeof value !== 'object' || value === null) return
+    for (const [key, v] of Object.entries(value)) {
+      if ((key === 'card' || key === 'secret') && Number.isInteger(v)) found.add(v)
+      else look(v)
+    }
+  }
+  look(view)
+  return found
+}
+
+export class OnlineTable extends AnyTable {
+  /**
+   * online: the connection, which has a seat in a game.
+   * settings: see autoChoice in game.js. The server answers by them.
+   * learn(numbers): gets the definitions of these cards, which the view needs.
+   * onChange: called with this table after every change, from the first update on.
+   */
+  constructor(online, settings, learn, onChange) {
+    super()
+    this.online = online
+    this.settings = settings
+    this.learn = learn
+    this.onChange = onChange
+    /** The update that the view draws, and the newest one. */
+    this.state = null
+    this.newest = null
+    this.log = []
+    this.error = null
+    this.skip = null
+    /** The state that we have answered, and whether the server takes long with it. */
+    this.answered = null
+    this.late = false
+    this.attacking = false
+    // Only games on this computer have these.
+    this.guests = {}
+    this.thinking = null
+    /** The bot that decides for the player, or null. */
+    this.bot = this.me?.stand_in ?? null
+    this.ends = [
+      online.on('update', update => this.take(update)),
+      online.on('seated', () => this.sendSettings()),
+      online.on('status', () => this.changed()),
+      online.on('room', () => {
+        const bot = this.me?.stand_in ?? null
+        if (this.bot === bot) return
+        this.bot = bot
+        this.changed()
+      }),
+    ]
+    this.sendSettings()
+  }
+
+  /** Our seat in the room. */
+  get me() {
+    const { room } = this.online
+    return room.seats[room.you]
+  }
+
+  /** True while a bot decides for the player. */
+  get watching() {
+    return this.bot !== null
+  }
+
+  /** True when the player has to decide now. */
+  get myTurnToChoose() {
+    return Boolean(this.state?.decision) && this.state === this.newest && this.state !== this.answered
+      && !this.watching && this.online.connected
+  }
+
+  /** Why the player cannot decide at the moment, or null. */
+  get note() {
+    if (!this.online.connected) return 'There is no connection to the server.'
+    if (this.watching) return 'A bot decides for you.'
+    return this.late ? 'Waiting for the server…' : null
+  }
+
+  changed() {
+    if (this.state && !this.closed && !this.attacking) this.onChange(this)
+  }
+
+  /** What is new in the game. Every update is the whole state, so only the newest one gets drawn. */
+  async take(update) {
+    if (update.missed) this.log.push('Some lines are missing here.')
+    if (update.undone) this.log.push('The server went back to a moment before this. The game goes on from there.')
+    for (const { text } of update.events) if (typeof text === 'string') this.log.push(this.withNames(text, update.names))
+    this.newest = update
+    if (this.learning) return
+    this.learning = true
+    while (this.state !== this.newest && !this.closed) {
+      const next = this.newest
+      await Promise.race([this.learn(cardsIn(next.view)), wait(PATIENCE)]).catch(() => {})
+      if (next !== this.newest) continue
+      this.state = next
+      this.error = null
+      this.late = false
+    }
+    this.learning = false
+    this.onState?.()
+    this.changed()
+  }
+
+  /** Tells the server what it may answer. That counts from the next question on. */
+  sendSettings() {
+    const { stops, stopAt, fullControl, autoPay } = this.settings
+    this.online.send({ type: 'prefs', stops, stop_at: stopAt, full_control: fullControl, auto_pay: autoPay, skip: this.skip })
+  }
+
+  /** After the player changed the settings. */
+  run() {
+    this.sendSettings()
+    this.changed()
+  }
+
+  /** Sends an answer to the question on the table. Resolves to whether the server took it. */
+  async answer(type, fields) {
+    const { state } = this
+    this.answered = state
+    this.error = null
+    const slow = setTimeout(() => {
+      this.late = this.answered === this.state
+      this.changed()
+    }, SHORT)
+    try {
+      await this.online.request(type, { ...fields, revision: state.revision, game: state.game })
+      return true
+    } catch (e) {
+      // After a lost connection the game comes again by itself, and after "stale" it is on its way.
+      const comes = ['connection', 'stale'].includes(e.code)
+      if (this.answered === state && !comes) {
+        this.answered = null
+        this.error = sentence(e)
+      }
+      this.changed()
+      return false
+    } finally {
+      clearTimeout(slow)
+    }
+  }
+
+  async choose(option) {
+    // A click can come from a page that was drawn before the newest question.
+    if (!this.myTurnToChoose || !this.state.decision.options.includes(option)) return
+    if (this.endsSkip(option)) this.skip = null
+    await this.answer('choose', { option: option.index })
+  }
+
+  /** The engine takes one attacker after the other, and ends the declaration when none is left to add. */
+  async attackWithAll() {
+    if (this.attacking || !this.attacks.length) return
+    this.skip = null
+    this.attacking = true
+    while (this.attacks.length) {
+      const next = new Promise(done => { this.onState = done })
+      if (!await this.answer('choose', { option: this.attacks[0].index })) break
+      await Promise.race([next, wait(PATIENCE)])
+    }
+    this.attacking = false
+    this.changed()
+  }
+
+  async takeBack() {
+    if (this.myTurnToChoose) await this.answer('take_back')
+  }
+
+  /** Passes until this step, or until the next turn, starting with the question on the table. */
+  async skipTo(step) {
+    const option = this.skipOption
+    if (!option) return
+    const skip = { turn: this.state.view.turn, ...(step && { step }) }
+    if (progress(this.state.view, skip) !== 'before') return
+    this.skip = skip
+    this.sendSettings()
+    await this.answer('choose', { option: option.index })
+  }
+
+  setFullControl(on) {
+    this.settings.fullControl = on
+    if (on) this.skip = null
+    this.sendSettings()
+  }
+
+  concede() {
+    // It is refused if the player is out already.
+    this.online.request('concede').catch(() => {})
+  }
+
+  close() {
+    this.closed = true
+    for (const end of this.ends) end()
+  }
+}
