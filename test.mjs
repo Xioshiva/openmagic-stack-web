@@ -6,7 +6,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
-import { autoChoice, choiceOf, fighters, kindOf, placeOf, shift, steps, Table } from './game.js'
+import { autoChoice, choiceOf, defaults, fighters, kindOf, objectOf, placeOf, shift, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -316,6 +316,61 @@ for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}
   is(after([0, 1, 5], [8, -1]), [0, 2, 4])
   is(after([1, 2, 3], ['p1', -1]), [0, 2, 4])
 }
+
+// Cards that the player is no longer asked for in the turns of others, and answers for good.
+await withCards(packs.real, async () => {
+  const deck = { main: [['Plains', 20], ['Swamp', 4], ["Soul's Attendant", 18], ['Viscera Seer', 18]] }
+  const seats = [{ name: 'Ann', deck }, { name: 'Bot', deck: { main: [['Mountain', 24], ['Lightning Bolt', 18], ['Goblin Piker', 18]] }, bot: 'rules' }]
+  const counts = { hushed: 0, always: 0, aimed: 0 }
+  for (let seed = 1; seed <= 12; seed++) {
+    const table = new Table(engine, { format: 'open', seed, seats }, { ...defaults, delay: 0, hits: false, autoPay: 'always' }, () => {})
+    await table.run()
+    for (let step = 0; !table.ending && step < 400; step++) {
+      const { decision, view } = table.state
+      const [kind, info] = kindOf(decision)
+      const theirs = view.active !== 0
+      const pass = decision.options.find(o => o.choice === 'pass')
+      if (kind === 'priority' && theirs && table.quiet.size) {
+        // Something else can be used, or something aims at the player.
+        const other = decision.options.some(o => !['pass', 'tap_for_mana'].includes(choiceOf(o)[0]) && view.battlefield.find(c => c.id === objectOf(o))?.now.name !== 'Viscera Seer')
+        assert(other || view.stack.length, 'asked for a card that the player does not want to be asked for')
+        if (!other) counts.aimed++
+      }
+      if (table.hushed.length) {
+        assert.deepEqual(table.hushed, ['Viscera Seer'])
+        assert(theirs && !table.quiet.size)
+        const { revision } = table.state
+        await table.hush()
+        assert(table.state.revision > revision && !table.error)
+        assert.match(table.log.join(), /no longer asked for Viscera Seer in the turns of others/)
+        assert.equal(table.unasked[0], 'Viscera Seer')
+        counts.hushed++
+      } else if (kind === 'may') {
+        const key = table.effectAsked
+        assert.equal(table.decidedBefore, table.decided.has(key))
+        assert(!table.always.has(key) || table.settings.fullControl)
+        const yes = decision.options.find(o => o.choice === 'yes')
+        if (!table.decidedBefore) {
+          await table.choose(yes)
+          continue
+        }
+        const { life } = view.players[0]
+        await table.decideFrom(yes)
+        assert(table.ending || table.state.view.players[0].life !== life || table.state.view.turn !== view.turn)
+        assert.match(table.unasked.at(-1), /^Soul's Attendant: always yes$/)
+        counts.always++
+      } else {
+        const play = theirs ? null : decision.options.find(o => o.choice.play_land) ?? decision.options.find(o => o.choice.cast)
+        await table.choose(play ?? pass ?? decision.options.find(o => o.choice === 'done') ?? decision.options[0])
+      }
+      assert.equal(table.error, null)
+    }
+    if (table.ending) continue
+    table.askAgain()
+    assert.deepEqual([table.unasked, table.quietOption], [[], undefined])
+  }
+  assert(Object.values(counts).every(n => n > 2), json(counts))
+})
 
 // What the others did since the player's last turn, and what it took from the player.
 {

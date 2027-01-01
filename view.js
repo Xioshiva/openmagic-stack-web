@@ -2,7 +2,7 @@
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
-import { choiceOf, fighters, kindOf, placeOf, shift, steps } from './game.js'
+import { choiceOf, fighters, kindOf, objectOf, placeOf, shift, steps } from './game.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
 import { play, soundOf } from './sounds.js'
@@ -122,17 +122,6 @@ const phases = [
 ]
 const counterColors = { '+1/+1': 'green', '-1/-1': 'red', charge: 'blue', loyalty: 'gold' }
 
-/** Id of the card an option is about, if any. */
-function objectOf(option) {
-  const [kind, v] = choiceOf(option)
-  switch (kind) {
-    case 'play_land': case 'cast': case 'object': return v
-    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': case 'door': return v.object
-    case 'attack': return v.attacker
-    case 'block': return v.blocker
-    case 'target': return v.object
-  }
-}
 const playerOf = option => {
   const [kind, v] = choiceOf(option)
   return kind === 'player' ? v : kind === 'target' ? v.player : undefined
@@ -1242,6 +1231,17 @@ export class View {
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
       buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, view.active === view.viewer ? 'End turn' : 'Skip to next turn'))
     }
+    const { hushed, decidedBefore } = table
+    if (hushed.length) {
+      buttons.push(h('button.quiet', { onclick: () => table.hush(), 'data-key': 'hush',
+        title: `In the turns of others, the game no longer stops for ${listed(hushed)}, unless something aims at you. Options has a button to change that` },
+      `Don't ask for ${hushed.length > 2 ? `these ${hushed.length} cards` : listed(hushed)}`))
+    }
+    if (decidedBefore) {
+      for (const o of this.plain) {
+        buttons.push(h('button.quiet', { onclick: () => table.decideFrom(o), title: 'The same answer whenever this question comes again. Options has a button to change that' }, `Always ${o.choice}`))
+      }
+    }
     if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
     return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
   }
@@ -1557,6 +1557,7 @@ export class View {
         // A server does not wait for one player, so this is for games on this computer.
         online ? null : check('hits', 'Stop when something hits me'),
         check('autoPay', 'Pay mana for me'),
+        this.table.unasked.length ? h('button.quiet', { onclick: () => { this.table.askAgain(); this.draw(this.table) }, title: `Now it is not about: ${this.table.unasked.join('; ')}` }, 'Ask me about everything again') : null,
         check('sounds', 'Sounds'),
         check('explain', 'Explain the words on cards'),
         Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,

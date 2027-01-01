@@ -65,6 +65,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
   the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping,
   and when you act, attack or block there, the skipping ends.
   The browser remembers your stops and the other options for the next game.
+- **Don't ask for** a card, in the turns of others, ends the stops for its abilities, until something aims at
+  you. When an optional effect asks again, **Always yes** and **Always no** answer it for the rest of the game.
+  **Ask me about everything again** under Options takes all of that back.
 - You end your turn yourself, with **End turn** or the arrow. If you would rather have the page go on when
   there is nothing left to use, turn off **Wait for “End turn” in my turns** under Options.
 - When others take life, creatures or cards from you and you could not answer, the game stops and says what it was,

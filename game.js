@@ -14,6 +14,18 @@ export function choiceOf(option) {
   return typeof c === 'string' ? [c, null] : Object.entries(c)[0]
 }
 
+/** Id of the card an option is about, if any. */
+export function objectOf(option) {
+  const [kind, v] = choiceOf(option)
+  switch (kind) {
+    case 'play_land': case 'cast': case 'object': return v
+    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': case 'door': return v.object
+    case 'attack': return v.attacker
+    case 'block': return v.blocker
+    case 'target': return v.object
+  }
+}
+
 /** What a new player starts with: see autoChoice. The last two are for the page. */
 export const defaults = {
   stops: 'useful', stopAt: { mine: [], theirs: [] }, endTurn: true, hits: true, fullControl: false, autoPay: true, delay: 400,
@@ -175,6 +187,88 @@ export class AnyTable {
     return lines.length > 0
   }
 
+  /**
+   * What the player doesn't want to be asked again in this game: for the abilities of their permanents with these names
+   * in the turns of others, and about optional effects, by `effectAsked`: {answer, about}.
+   */
+  quiet = new Set()
+  always = new Map()
+
+  /** Optional effects that the player has decided on, by `effectAsked`. */
+  decided = new Set()
+
+  /** Whose optional effect the player decides on, as a text that is the same every time, or null. */
+  get effectAsked() {
+    const { decision } = this.state
+    const [kind, { source, triggered, cost, effects, then }] = decision ? kindOf(decision) : ['', {}]
+    if (!triggered || decision.acts_for !== undefined || !['may', 'may_pay'].includes(kind)) return null
+    return JSON.stringify([this.state.view.battlefield.find(c => c.id === source)?.now.name, cost, effects ?? then])
+  }
+
+  /** Whether the player has decided on the same effect before, so that it may always get that answer. */
+  get decidedBefore() {
+    return this.myTurnToChoose && this.decided.has(this.effectAsked)
+  }
+
+  /** The question on the table without the permanents that have these names. */
+  without(names) {
+    const { decision, view, seat } = this.state
+    const mine = view.active === seat || decision.acts_for !== undefined
+    const top = view.stack.at(-1)
+    // What aims at the player is worth a question, whatever they can do about it.
+    if (!names.size || mine || kindOf(decision)[0] !== 'priority' || (top && top.controller !== seat && aimsAt(top, view, seat))) return this.state
+    const quiet = new Set(view.battlefield.filter(c => names.has(c.now.name)).map(c => c.id))
+    return { ...this.state, decision: { ...decision, options: decision.options.filter(o => !quiet.has(objectOf(o))) } }
+  }
+
+  /** The answer to the question on the table that the player has given for good, or undefined. */
+  get quietOption() {
+    const { decision } = this.state
+    if (!decision || this.settings.fullControl) return undefined
+    const always = this.always.get(this.effectAsked)
+    if (always) return find(decision.options, always.answer)
+    const state = this.without(this.quiet)
+    return state === this.state ? undefined : autoChoice(state, this.settings, this.skip)
+  }
+
+  /** The permanents that are the only reason for this question, by name. */
+  get hushed() {
+    if (!this.myTurnToChoose || this.settings.fullControl) return []
+    const { view, decision } = this.state
+    const used = new Set(decision.options.filter(o => !o.choice.tap_for_mana).map(objectOf))
+    const names = new Set(view.battlefield.filter(c => used.has(c.id) && c.now.name).map(c => c.now.name))
+    const state = this.without(new Set([...this.quiet, ...names]))
+    return state !== this.state && autoChoice(state, this.settings, this.skip) ? [...names].filter(n => !this.quiet.has(n)) : []
+  }
+
+  /** No more questions because of `hushed`, and none now. */
+  hush() {
+    const names = this.hushed
+    if (!names.length) return undefined
+    for (const name of names) this.quiet.add(name)
+    this.log.push(`You are no longer asked for ${listed(names)} in the turns of others.`)
+    return this.choose(this.quietOption)
+  }
+
+  /** Answers the question about an optional effect, now and whenever it comes again. */
+  decideFrom(option) {
+    const key = this.effectAsked
+    const { source } = kindOf(this.state.decision)[1]
+    const about = this.nameIn(this.state.view, source, 'an ability')
+    this.always.set(key, { answer: option.choice, about: `${about}: always ${option.choice}` })
+    return this.choose(option)
+  }
+
+  /** What the player is not asked about, in words. */
+  get unasked() {
+    return [...this.quiet, ...[...this.always.values()].map(a => a.about)]
+  }
+
+  askAgain() {
+    this.quiet.clear()
+    this.always.clear()
+  }
+
   /** Who attacks or blocks whom, as far as the player has made up their mind: see `planned`. */
   plan = { question: null, choices: [] }
 
@@ -322,8 +416,8 @@ export class AnyTable {
     }
   }
 
-  nameIn({ battlefield }, id) {
-    return battlefield.find(c => c.id === id)?.now.name || 'The face-down creature'
+  nameIn({ battlefield }, id, nobody = 'The face-down creature') {
+    return battlefield.find(c => c.id === id)?.now.name || nobody
   }
 
   /** "Timber Bear and Night Child" */
@@ -445,6 +539,14 @@ export class AnyTable {
     const acts = priority ? option.choice !== 'pass' : ['attack', 'block'].includes(choiceOf(option)[0])
     return acts || progress(view, this.skip) === 'there'
   }
+
+  /** Every answer of the player comes by here, before the engine hears of it. Returns whether it ends the skipping. */
+  heed(option) {
+    if (this.effectAsked) this.decided.add(this.effectAsked)
+    if (!this.endsSkip(option)) return false
+    this.skip = null
+    return true
+  }
 }
 
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -552,7 +654,7 @@ export class Table extends AnyTable {
 
   choose(option) {
     if (!this.myTurnToChoose) return
-    if (this.endsSkip(option)) this.skip = null
+    this.heed(option)
     this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
     return this.run()
   }
@@ -560,7 +662,7 @@ export class Table extends AnyTable {
   /** Gives one answer after the other. Each of `options` is looked up when the one before is given. */
   answerAll(options) {
     for (const option of options) {
-      if (this.endsSkip(option)) this.skip = null
+      this.heed(option)
       this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
       if (this.error) break
     }
@@ -658,7 +760,7 @@ export class Table extends AnyTable {
           if (this.closed) break
           visible = this.ask({ type: 'look' })
         } else {
-          const option = autoChoice(this.state, this.settings, this.skip)
+          const option = this.quietOption ?? autoChoice(this.state, this.settings, this.skip)
           if (!option) {
             this.notice()
             break

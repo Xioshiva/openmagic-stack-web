@@ -203,7 +203,7 @@ class Player {
   }
 }
 
-const lists = { fight: starter.decks['Red and green: creatures and burn'], study: '30 Island\n30 Deep Study' }
+const lists = { fight: starter.decks['Red and green: creatures and burn'], study: '30 Island\n30 Deep Study', altar: '30 Swamp\n30 Altar Fanatic' }
 
 async function start(players, list = lists.fight) {
   const before = players[0].game
@@ -306,6 +306,38 @@ async function scry(players) {
   for (const p of players) p.table.close()
 }
 
+/** Ann doesn't want to be asked for her Altar Fanatics again, and the server doesn't know about that. */
+async function hush(players) {
+  const [ann, ben] = players
+  await start(players, lists.altar)
+  const asked = []
+  while (asked.length < 12) {
+    await wait(1)
+    if (ben.table.myTurnToChoose) await ben.table.choose(easy(ben.table))
+    const { table } = ann
+    if (!table.myTurnToChoose) continue
+    const { decision, view } = table.state
+    const theirs = view.active !== view.viewer
+    if (theirs && table.hushed.length) {
+      assert.deepEqual([asked.length, table.hushed], [0, ['Altar Fanatic']])
+      await table.hush()
+      asked.push(view.turn)
+    } else {
+      if (asked.length) {
+        assert(!theirs || kindOf(decision)[0] !== 'priority', 'asked for a card that the player does not want to be asked for')
+        asked.push(view.turn)
+      }
+      await table.choose(decision.options.find(o => o.choice.play_land || o.choice.cast) ?? easy(table))
+    }
+    assert.equal(table.error, null)
+  }
+  // At least one whole turn of the other player went by.
+  assert(asked.at(-1) > asked[0] + 2, asked)
+  ann.table.concede()
+  await until('the end', () => players.every(p => p.table.state.view.result))
+  for (const p of players) p.table.close()
+}
+
 /** An answer that does as little as possible. */
 const easy = table => {
   const { options } = table.state.decision
@@ -395,6 +427,7 @@ try {
 
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
   await scry(players)
+  await hush(players)
 
   // With full control, every step asks. Stops and skipping work as in a game alone.
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
