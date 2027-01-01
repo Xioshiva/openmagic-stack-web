@@ -530,13 +530,23 @@ export class View {
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
   fit() {
     const small = matchMedia('(max-width: 820px)').matches
-    for (const field of this.root.querySelectorAll('.field')) {
+    const fields = [...this.root.querySelectorAll('.field')].map(field => {
       const rows = Math.max(2, field.querySelectorAll('.row').length)
-      let size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
-      const set = () => field.style.setProperty('--card-h', `${Math.floor(size)}px`)
-      set()
-      while (!small && size > 50 && (field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1)) { size *= 0.93; set() }
+      const size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
+      return { field, size, fits: small ? size : 50, high: size }
+    })
+    const show = size => { for (const f of fields) f.field.style.setProperty('--card-h', `${Math.floor(f[size])}px`) }
+    // Tries the middle between what fits and what does not. All fields at once, because the
+    // browser lays out the whole page before it tells a size.
+    while (!small && fields.some(f => f.high - f.fits > 5)) {
+      show('size')
+      const full = fields.map(({ field }) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1)
+      fields.forEach((f, i) => {
+        f[full[i] ? 'high' : 'fits'] = f.size
+        f.size = (f.fits + f.high) / 2
+      })
     }
+    show('fits')
     const overlap = (zone, side, start, end) => {
       const cards = [...zone.children]
       if (cards.length < 2) return
