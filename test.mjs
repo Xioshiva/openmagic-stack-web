@@ -470,6 +470,14 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   await block.fight()
   assert.deepEqual([block.error, block.fightAsked, blocked(giant)], [null, null, 3])
 
+  // The engine wants to hear of both who block this one before it hears of anybody else.
+  const mixed = await until('declare_blockers', ['Bear'], ['Sneak', 'Tiger'], t => attackers(t, 'Sneak').length && attackers(t, 'Tiger').length && inPlay(t, 'Bear') > 2)
+  const [sly, other] = ['Sneak', 'Tiger'].map(name => attackers(mixed, name)[0])
+  plan(mixed, 'Bear', sly, other, sly)
+  await mixed.fight()
+  const on = id => mixed.state.view.combat.find(a => a.attacker === id).blockers.length
+  assert.deepEqual([mixed.error, mixed.fightAsked, on(sly), on(other)], [null, null, 2, 1])
+
   // The page can't know before either who can block twice. It says so once.
   const twice = await until('declare_blockers', ['Guard'], ['Bear'], t => t.state.view.combat.length > 2)
   const [one, two] = attackers(twice, 'Bear')
