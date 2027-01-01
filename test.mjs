@@ -558,17 +558,21 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   assert.equal(block.state.revision, before)
   plan(block, 'Bear', tiger, sneak, tiger)
   await block.fight()
-  const blocked = id => block.state.view.combat.find(a => a.attacker === id).blockers.length
-  assert.equal(block.error, "Bear can't block like this together with the others")
-  assert.deepEqual([sneak, tiger].map(blocked), [2, 1])
+  assert.equal(block.error, "Tiger can't be blocked by more than one creature")
+  block.toggleFight(block.planned.at(-1))
   plan(block, 'Guard', giant)
   await block.fight()
-  // This one needs three, which the page can't know before.
-  assert.equal(block.error, 'Giant needs more blockers')
-  assert(!block.canFight)
+  assert.equal(block.error, 'Giant can only be blocked by three or more creatures together')
+  assert.equal(block.state.revision, before)
   plan(block, 'Bear', giant, giant)
+  const blocked = id => block.state.view.combat.find(a => a.attacker === id).blockers.length
   await block.fight()
-  assert.deepEqual([block.error, block.fightAsked, blocked(giant)], [null, null, 3])
+  assert.deepEqual([sneak, tiger, giant].map(blocked), [2, 1, 3])
+  // The one that can block twice is asked about it, once.
+  assert.equal(block.error, 'Guard can block one more attacker, if you like')
+  assert(block.fightAsked)
+  await block.fight()
+  assert.deepEqual([block.error, block.fightAsked], [null, null])
 
   // The engine wants to hear of both who block this one before it hears of anybody else.
   const mixed = await until('declare_blockers', ['Bear'], ['Sneak', 'Tiger'], t => attackers(t, 'Sneak').length && attackers(t, 'Tiger').length && inPlay(t, 'Bear') > 2)

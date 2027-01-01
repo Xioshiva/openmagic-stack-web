@@ -54,6 +54,14 @@ export const fighters = (view, seat, combat = view.combat) => view.battlefield.f
 const fights = { declare_attackers: 'attack', declare_blockers: 'block' }
 const fighterOf = ({ choice }) => choice.attack?.attacker ?? choice.block?.blocker
 
+const inWords = n => ['no', 'one', 'two', 'three', 'four', 'five', 'six'][n] ?? n
+
+/** What is wrong with so many blockers for this attacker, or ''. */
+function wrongBlock({ blockers: { length }, min_blockers: least = 1, max_blockers: most = Infinity }) {
+  if (length < least) return `can only be blocked by ${inWords(least)} or more creatures together`
+  return length > most ? `can't be blocked by more than ${inWords(most)} creature${most === 1 ? '' : 's'}` : ''
+}
+
 const find = (options, name) => options.find(o => o.choice === name)
 
 /**
@@ -209,12 +217,11 @@ export class AnyTable {
   /** Attacks or blocks as planned. If the rules want something else, the player goes on from there. */
   fight() {
     if (!this.canFight || this.busy) return
-    const { battlefield } = this.state.view
-    // The engine would take this one blocker, and then insist on another one.
-    const alone = a => a.blockers.length === 1 && battlefield.find(c => c.id === a.attacker)?.now.keywords.includes('menace')
-    const attack = this.planned.some(o => o.choice.block) && this.combat.find(alone)
-    if (attack) {
-      this.error = `${this.creatures([attack.attacker])} can only be blocked by two or more creatures together`
+    const blocks = this.planned.some(o => o.choice.block) ? this.combat.filter(a => a.blockers.length) : []
+    // The engine would take the first blockers, and then insist on more of them or refuse one.
+    const wrong = blocks.find(wrongBlock)
+    if (wrong) {
+      this.error = `${this.creatures([wrong.attacker])} ${wrongBlock(wrong)}`
       return this.onChange(this)
     }
     return this.answerAll(this.asPlanned())
