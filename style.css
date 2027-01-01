@@ -44,7 +44,7 @@ textarea:read-only { color: var(--soft); }
 /* Table: steps, then one area per player, then details and log. Zone colours as in Cockatrice. */
 .table {
   --stack: #5d2b2b; --field: #382d55; --hand: #3f4f2b; --info: #3c4048;
-  --counter-w: 30px; --info-w: 132px; --hand-h: clamp(104px, 17.5vh, 176px);
+  --counter-w: 30px; --info-w: 132px; --hand-h: clamp(104px, 17.5vh, 220px);
   display: grid; grid-template-columns: auto minmax(0, 1fr) clamp(220px, 24vw, 290px); height: 100dvh; overflow: hidden;
 }
 .phases { display: flex; flex-direction: column; gap: 2px; padding: 3px; background: #1b1c20; }
@@ -132,16 +132,24 @@ div.pile-zone b { text-align: center; }
 .stack .item small { position: absolute; inset: auto 0 0; padding: 1px 3px; background: #000c; color: #fff; text-align: center; font-size: 11px; line-height: 1.25; }
 .stack .item strong { display: block; color: var(--seat); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.field { grid-area: field; min-width: 0; overflow: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--field), #000 32%); --card-w: calc(var(--card-h) * .7176); }
+.field { grid-area: field; min-width: 0; overflow: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--field), #000 32%); --card-h: var(--front-h); --card-w: calc(var(--card-h) * .7176); }
 .active > .field { background: var(--field); box-shadow: inset 0 0 10px #ffffff70; }
 .row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
-.mine .lands, .area:not(.mine) .creatures:last-child { margin-top: auto; }
-.mine .lands { border-top: 1px solid #ffffff28; padding-top: 7px; }
-.area:not(.mine) .lands { border-bottom: 1px solid #ffffff28; padding-bottom: 7px; }
+/* How the rows lie is up to view.js: below each other, those behind the creatures next to each other, or all of them. */
+.behind { --card-h: calc(var(--front-h) * .75); --card-w: calc(var(--card-h) * .7176); display: flex; flex-direction: column; gap: 8px 18px; }
+.mine .behind, .area:not(.mine) .creatures:last-child { margin-top: auto; }
+.mine .behind { border-top: 1px solid #ffffff28; padding-top: 7px; }
+.area:not(.mine) .behind { border-bottom: 1px solid #ffffff28; padding-bottom: 7px; }
+.field:is([data-rows=pair], [data-rows=side]) .behind { flex-direction: row; align-items: center; }
+.field[data-rows=side] { flex-direction: row; align-items: center; gap: 18px; }
+.field[data-rows=side] > * { margin-block: 0; }
+.field[data-rows=side] .behind { border: 0; padding: 0; }
+.mine .field[data-rows=side] .behind { margin: 0 0 0 auto; }
 .pile { display: flex; position: relative; }
 .pile > b { position: absolute; z-index: 1; left: -5px; top: -7px; margin: 0; min-width: 20px; padding: 0 4px; line-height: 18px; border-radius: 10px; background: #fff; color: #17181b; border: 1px solid #000; font-size: 12px; text-align: center; pointer-events: none; }
 .pile > * + *, .group > * + * { margin-left: calc(var(--card-w) * -.75); }
 .pile > .tapped + .tapped { margin-left: calc(var(--card-w) * -.75 - (var(--card-h) - var(--card-w)) / 2); }
+.measured .pile > .card + .card { margin-left: calc(var(--card-w) * -.75 - (var(--card-h) - var(--card-w)) / 2); }
 .group { display: flex; }
 .group > * + * { margin-left: calc(var(--card-w) * -.67); }
 .group > :not(:last-child) { translate: 0 -5px; }
@@ -207,7 +215,8 @@ div.pile-zone b { text-align: center; }
 .tapped .stats { right: -6px; top: 10px; bottom: auto; rotate: -90deg; }
 .tapped .hurt { left: auto; right: 18px; top: 14px; bottom: auto; rotate: -90deg; transform-origin: right top; }
 .card.away { opacity: .4; filter: grayscale(1); }
-.card.tapped { rotate: 90deg; margin-inline: calc((var(--card-h) - var(--card-w)) / 2); }
+.card.tapped { rotate: 90deg; }
+.card.tapped, .measured :is(.creatures, .lands) .card { margin-inline: calc((var(--card-h) - var(--card-w)) / 2); }
 .card.attacking { box-shadow: 0 0 0 3px var(--attack); translate: 0 -9px; }
 .card.attacking.down { translate: 0 9px; }
 .card.blocking { box-shadow: 0 0 0 3px var(--block); }
@@ -467,8 +476,9 @@ dialog .buttons { margin-top: 16px; }
   .area.mine { display: contents; }
   .field { flex: 1 1 0; min-height: 0; flex-flow: row wrap; align-content: safe center; align-items: center; gap: 6px 18px; padding: 7px 8px; }
   .row { gap: 6px 10px; }
-  .field .lands.lands { margin: 0 0 0 auto; padding: 0; border: 0; }
-  .area:not(.mine) .lands.lands { margin: 0 auto 0 0; }
+  .behind { --card-h: inherit; --card-w: inherit; display: contents; }
+  .behind .lands { margin: 0 0 0 auto; }
+  .area:not(.mine) .behind .lands { margin: 0 auto 0 0; }
   .info { container-type: normal; flex: none; flex-direction: row; justify-content: space-between; padding: 4px 6px; }
   .piles { --pile: 40px; }
   .avatar { flex: 1 1 90px; min-width: 84px; width: auto; height: 42px; }

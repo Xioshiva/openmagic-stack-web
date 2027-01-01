@@ -128,6 +128,8 @@ const playerOf = option => {
 }
 /** The size of a phone, or of a window like that, as in style.css. */
 const SMALL = '(max-width: 820px), (max-height: 480px)'
+
+const tooFull = el => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1
 /** How long a finger stays on a card to read it, in milliseconds. */
 const HOLD = 400
 /** From this many options on, the player searches in a list. */
@@ -178,6 +180,8 @@ export class View {
     this.panelOpen = false
     this.inFront = null
     this.lives = []
+    /** How large the cards of each player are, see `fitLarge`. */
+    this.sizes = new Map()
     this.mouse = false
     this.dragged = false
     this.redrawArrows = () => this.drawArrows()
@@ -751,25 +755,8 @@ export class View {
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
   fit() {
     const { small } = this
-    // There, the rows of a field lie next to each other as long as they have room.
-    const [least, edges] = small ? [34, 10] : [50, 24]
-    const fields = [...this.root.querySelectorAll('.field')].filter(f => f.clientHeight).map(field => {
-      const rows = small ? 1 : Math.max(2, field.querySelectorAll('.row').length)
-      const size = Math.min(190, Math.max(least + 6, (field.clientHeight - edges - (small ? 6 : 10) * rows) / rows))
-      return { field, size, fits: least, high: size }
-    })
-    const show = size => { for (const f of fields) f.field.style.setProperty('--card-h', `${Math.floor(f[size])}px`) }
-    // Tries the middle between what fits and what does not. All fields at once, because the
-    // browser lays out the whole page before it tells a size.
-    while (fields.some(f => f.high - f.fits > 5)) {
-      show('size')
-      const full = fields.map(({ field }) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1)
-      fields.forEach((f, i) => {
-        f[full[i] ? 'high' : 'fits'] = f.size
-        f.size = (f.fits + f.high) / 2
-      })
-    }
-    show('fits')
+    if (small) this.fitSmall()
+    else this.fitLarge()
     for (const zone of this.root.querySelectorAll('.hand, .stack')) {
       const cards = [...zone.children]
       if (cards.length < 2) continue
@@ -778,6 +765,93 @@ export class View {
       // A finger needs some room on each card. A hand that gets too long for it scrolls.
       const step = Math.max(small ? 30 : 0, Math.min(each + 6, room / (cards.length - 1)))
       for (const c of cards.slice(1)) c.style.marginLeft = `${step - each}px`
+    }
+  }
+
+  /** The fields of cards that show. */
+  get fields() {
+    return [...this.root.querySelectorAll('.field')].filter(f => f.clientHeight)
+  }
+
+  /** On a small screen, the rows of a field lie next to each other as long as they have room. */
+  fitSmall() {
+    const fields = this.fields.map(field => {
+      const size = Math.min(190, Math.max(40, field.clientHeight - 16))
+      return { field, size, fits: 34, high: size }
+    })
+    const show = size => { for (const f of fields) f.field.style.setProperty('--front-h', `${Math.floor(f[size])}px`) }
+    // Tries the middle between what fits and what does not. All fields at once, because the
+    // browser lays out the whole page before it tells a size.
+    while (fields.some(f => f.high - f.fits > 5)) {
+      show('size')
+      const full = fields.map(({ field }) => tooFull(field))
+      fields.forEach((f, i) => {
+        f[full[i] ? 'high' : 'fits'] = f.size
+        f.size = (f.fits + f.high) / 2
+      })
+    }
+    show('fits')
+  }
+
+  /**
+   * On a large screen, few cards lie next to each other and are large, and many lie in rows. So that they
+   * don't jump about, they never grow before the next turn, and there is room to tap all of them and for
+   * questions that take more lines than others.
+   */
+  fitLarge() {
+    const { turn } = this.state.view
+    const lay = (field, rows, size) => {
+      field.dataset.rows = rows
+      field.style.setProperty('--front-h', `${Math.floor(size)}px`)
+    }
+    const all = this.fields.map(field => {
+      const seat = field.dataset.seat
+      const { clientHeight, clientWidth } = field
+      const shape = `${clientWidth} ${innerHeight}`
+      const last = this.sizes.get(seat)
+      const old = last?.shape === shape ? last : { high: 0, low: Infinity }
+      const high = Math.max(old.high, clientHeight)
+      const low = Math.min(old.low, clientHeight)
+      return { field, seat, old, shape, high, low, room: Math.min(clientHeight, Math.max(low, high * 0.85)) }
+    })
+    for (const { field, room, old } of all) {
+      // The narrow fields of several opponents have no room to spare. Cards get smaller there once they are tapped.
+      field.classList.toggle('measured', field.clientWidth > 2 * field.clientHeight)
+      field.style.maxHeight = `${room}px`
+      if (old.size) lay(field, old.rows, old.size)
+    }
+    // First all questions, then all changes, because the browser lays out the whole page for each question after a change.
+    const fits = all.map(({ field, old }) => old.turn === turn && !tooFull(field))
+    for (const { seat, old, high, low } of all) Object.assign(old, { high, low })
+    const fields = all.filter((_, i) => !fits[i]).map(f => {
+      const most = Math.min(innerHeight * 0.3, f.room - 28)
+      // The size with two rows, the one in front and the smaller one behind it. The others are a good step away from it, or cards would change their size all the time.
+      const two = Math.min(most, (f.room - 46) / 1.75)
+      const sizes = []
+      for (let size = two; size <= most; size *= 1.16) sizes.unshift(size)
+      for (let size = two / 1.16; size > 50; size /= 1.16) sizes.push(size)
+      return { ...f, sizes: [...sizes, 50], best: null }
+    })
+    for (const rows of ['stacked', 'pair', 'side']) {
+      for (const f of fields) Object.assign(f, { from: 0, to: f.sizes.length - 1 })
+      for (let open; (open = fields.filter(f => f.from < f.to)).length;) {
+        for (const f of open) lay(f.field, rows, f.sizes[f.middle = (f.from + f.to) >> 1])
+        const full = open.map(f => tooFull(f.field))
+        open.forEach((f, i) => { f[full[i] ? 'from' : 'to'] = f.middle + (full[i] ? 1 : 0) })
+      }
+      for (const f of fields) {
+        const size = f.sizes[f.from]
+        // The rows stay as they are unless something else makes the cards larger.
+        if (!f.best || size > f.best.size || (size === f.best.size && rows === f.old.rows)) f.best = { rows, size }
+      }
+    }
+    for (const { field, seat, shape, high, low, best } of fields) {
+      lay(field, best.rows, best.size)
+      this.sizes.set(seat, { turn, shape, high, low, ...best })
+    }
+    for (const { field } of all) {
+      field.classList.remove('measured')
+      field.style.maxHeight = ''
     }
   }
 
@@ -884,12 +958,10 @@ export class View {
     const creatures = here.filter(c => c.now.types.includes('creature'))
     const rest = here.filter(c => !c.now.types.includes('creature') && !isLandOnly(c))
     const row = (name, cards) => (cards.length ? h(`div.row.${name}`, {}, cards) : null)
-    const rows = [
-      row('creatures', this.piles(creatures, 4)),
-      row('rest', this.piles(rest, 4)),
-      row('lands', this.piles(here.filter(isLandOnly), 2)),
-    ]
-    return h('div.field', {}, seat === view.viewer ? rows : rows.reverse())
+    // Everybody's creatures lie in the middle of the table.
+    const towards = rows => (seat === view.viewer ? rows : rows.reverse()).filter(Boolean)
+    const behind = towards([row('rest', this.piles(rest, 4)), row('lands', this.piles(here.filter(isLandOnly), 2))])
+    return h('div.field', { 'data-seat': seat }, towards([row('creatures', this.piles(creatures, 4)), behind.length ? h('div.behind', {}, behind) : null]))
   }
 
   /** Puts equal cards on piles of up to ten, from `least` cards on. */
