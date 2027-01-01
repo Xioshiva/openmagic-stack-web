@@ -14,10 +14,10 @@ export function choiceOf(option) {
   return typeof c === 'string' ? [c, null] : Object.entries(c)[0]
 }
 
-/** What a new player starts with: see autoChoice. */
+/** What a new player starts with: see autoChoice. The last two are for the page. */
 export const defaults = {
   stops: 'useful', stopAt: { mine: [], theirs: [] }, endTurn: true, hits: true, fullControl: false, autoPay: true, delay: 400,
-  reasons: false, sounds: true,
+  reasons: false, sounds: true, panel: true,
 }
 
 /** The steps of a turn, in order. */

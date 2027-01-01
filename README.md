@@ -56,6 +56,10 @@ The engine enforces the rules, so you never move cards or count life yourself.
   there is nothing left to use, turn off **Wait for “End turn” in my turns** under Options.
 - When others take life, creatures or cards from you and you could not answer, the game stops and says what it was,
   until you press **Go on**. An option switches that off. A game on a server does not stop for this.
+- Spells and abilities that wait to happen lie on the stack, in the panel on the right. The one with the
+  number 1 happens next, and below each stands whose it is.
+- The small handle at the edge of that panel folds it away, which gives the table more room. Then a card shows
+  over the table while you point at it, and so does the stack.
 - At the beginning of your turn, the panel on the right lists what everybody did since your last one.
 - **Sounds** under Options are short signs that it is your turn, that somebody attacks, or that you lose life.
 - With **Full control** on (key F), the game asks you at every chance to act and passes nothing for you.
