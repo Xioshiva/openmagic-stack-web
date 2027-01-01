@@ -127,18 +127,18 @@ export const pictureKey = card => (card.token ? `token ${card.id ?? card.name}` 
 
 export class View {
   /**
-   * onStops is called after the player changed settings.stopAt, and onDraw after the page was drawn.
+   * onSettings is called after the player changed a setting, and onDraw after the page was drawn.
    * next: what the button after a game says, which calls onLeave.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text.
    */
-  constructor(root, { onLeave, onSave, onStops, onDraw, next = 'New game', looks }) {
+  constructor(root, { onLeave, onSave, onSettings, onDraw, next = 'New game', looks }) {
     this.root = root
     this.looks = looks
     this.onLeave = onLeave
     this.onSave = onSave
-    this.onStops = onStops
+    this.onSettings = onSettings
     this.onDraw = onDraw
     this.next = next
     this.previewId = null
@@ -180,7 +180,7 @@ export class View {
     this.onOutside = e => {
       this.mouse = true
       this.pointer = e.pointerType
-      if (!e.target.closest('.menu, .can-act')) this.closeMenu()
+      if (!e.target.closest('.menu, .can-act, .aim')) this.closeMenu()
     }
     addEventListener('pointerdown', this.onOutside)
     this.onClick = e => {
@@ -252,25 +252,60 @@ export class View {
   /** Uses a card, which also closes the pile that the player was looking through. */
   use(option) {
     this.open = null
-    this.table.choose(option)
+    if (this.table.fightAsked) this.table.toggleFight(option)
+    else this.table.choose(option)
   }
 
   pick(options, element, ask = false) {
+    const planned = this.table.planned.find(o => options.includes(o))
+    if (planned && !ask) return this.use(planned)
     if (options.length === 1 && !ask && !this.unusual(options[0])) return this.use(options[0])
     this.closeMenu()
     const box = element.getBoundingClientRect()
-    this.menu = h('div.menu', { role: 'menu' }, options.map(o =>
-      h('button', { role: 'menuitem', onclick: () => { this.closeMenu(); this.use(o) } }, symbols(this.label(o)))))
+    const use = o => { this.closeMenu(); this.use(o) }
+    const aims = options.length > 1 && this.table.fightAsked ? this.aimAt(options, use) : null
+    this.menu = h('div.menu', { role: 'menu' },
+      aims ? h('p.small', {}, options[0].choice.attack ? 'Click whom to attack, or choose here.' : 'Click the attacker, or choose here.') : null,
+      options.map(o => {
+        const point = on => () => aims?.get(o)?.classList.toggle('pointed', on)
+        return h('button', {
+          role: 'menuitem', onclick: () => use(o), onmouseenter: e => e.target.focus(), onfocus: point(true), onblur: point(false),
+        }, symbols(o === planned ? `Take back: ${this.label(o)}` : this.label(o)))
+      }))
     document.body.append(this.menu)
     const { offsetWidth: w, offsetHeight: height } = this.menu
-    this.menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - w - 8))}px`
-    this.menu.style.top = `${Math.max(8, box.top > height + 8 ? box.top - height - 4 : Math.min(box.bottom + 4, innerHeight - height - 8))}px`
+    // Next to the card if the player can also click somebody further up, and otherwise above it.
+    const [left, top] = aims
+      ? [box.right + 8, Math.min(box.top, innerHeight - height - 8)]
+      : [box.left, box.top > height + 8 ? box.top - height - 4 : Math.min(box.bottom + 4, innerHeight - height - 8)]
+    this.menu.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`
+    this.menu.style.top = `${Math.max(8, top)}px`
     this.menu.querySelector('button').focus()
+  }
+
+  /** As long as the menu is open, a click on whom these options fight answers too. Returns their places on the page. */
+  aimAt(options, use) {
+    const places = new Map()
+    this.aiming = new AbortController()
+    const { signal } = this.aiming
+    for (const o of options) {
+      const { attack, block } = o.choice
+      const { player, object } = attack?.defender ?? { object: block.attacker }
+      const el = this.root.querySelector(`.board [data-id="${player === undefined ? object : `p${player}`}"]`)
+      if (!el) continue
+      places.set(o, el)
+      el.classList.add('aim')
+      el.addEventListener('click', e => { e.stopPropagation(); use(o) }, { signal, capture: true })
+      signal.addEventListener('abort', () => el.classList.remove('aim', 'pointed'))
+    }
+    return places
   }
 
   closeMenu() {
     this.menu?.remove()
     this.menu = null
+    this.aiming?.abort()
+    this.aiming = null
   }
 
   /** The engine's text for an option, or a better one where the view knows more. */
@@ -294,11 +329,8 @@ export class View {
       return { precombat_main: 'Go to combat', postcombat_main: 'End turn' }[view.step] ?? 'Continue'
     }
     if (choice === 'done') {
-      const mine = fighters(view, view.viewer).length
-      if (kind === 'declare_attackers') return mine ? `Attack with ${mine}` : 'No attack'
       if (kind === 'choose_copy') return 'Copy nothing'
       if (kind === 'search') return 'Take nothing'
-      if (kind === 'declare_blockers') return mine ? 'Confirm blocks' : 'No blocks'
     }
     if (choice === 'yes' && info?.cost) return `Pay ${info.cost}`
     if (kind === 'command_zone') return choice === 'yes' ? 'To the command zone' : 'No'
@@ -353,8 +385,11 @@ export class View {
       case 'choose_copy': return `What should ${name(info.object)} copy?`
       case 'splice': return `Splice a card onto ${name(info.onto)}? It stays in your hand, and the spell also does what it says.`
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
-      case 'declare_attackers': return 'Click your creatures to attack.'
-      case 'declare_blockers': return 'Click your creatures to block.'
+      case 'declare_attackers': case 'declare_blockers': {
+        const verb = kind === 'declare_attackers' ? 'attack' : 'block'
+        const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
+        return `Click your creatures to ${verb}.${more}`
+      }
       case 'assign_damage': return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
       case 'order_triggers': return 'Which ability goes on the stack next? The last one resolves first.'
       case 'discard': return 'Choose a card to discard.'
@@ -503,6 +538,7 @@ export class View {
   draw(table) {
     this.table = table
     this.state = table.state
+    this.combat = table.combat
     this.closeMenu()
     this.sortOptions()
     const { view } = this.state
@@ -688,10 +724,9 @@ export class View {
 
   /** Puts equal cards on piles of up to ten, from `least` cards on. */
   piles(cards, least) {
-    const { view } = this.state
     const equal = new Map()
     for (const c of cards) {
-      const fights = view.combat.find(a => a.attacker === c.id || a.blockers.includes(c.id))
+      const fights = this.combat.find(a => a.attacker === c.id || a.blockers.includes(c.id))
       const key = this.permanents().some(a => a.attached_to === c.id) ? c.id : JSON.stringify([
         this.phasedOut(c), this.shownName(c), stats(c), c.now.keywords, c.counters, c.damage, c.tapped, c.sick && !isLandOnly(c),
         fights ? [fights.attacker === c.id || fights.attacker, fights.blocked && fights.attacker] : null,
@@ -724,8 +759,8 @@ export class View {
     this.drawn.add(card.id)
     const { view } = this.state
     const options = this.byObject.get(card.id)
-    const attack = view.combat.find(a => a.attacker === card.id)
-    const blocks = view.combat.some(a => a.blockers.includes(card.id))
+    const attack = this.combat.find(a => a.attacker === card.id)
+    const blocks = this.combat.some(a => a.blockers.includes(card.id))
     const picture = this.picture(card)
     const mine = card.now.controller === view.viewer
     const away = this.phasedOut(card)
@@ -818,7 +853,7 @@ export class View {
       card.exiled_by && this.find(card.exiled_by) ? `Exiled with ${this.nameOf(card.exiled_by)}` : null,
       this.hostOnTable(card) ? `On ${this.nameOf(card.attached_to)}` : null,
       Number.isInteger(card.protector) ? `Protected by ${this.state.names[card.protector]}` : null,
-      ...this.state.view.combat.filter(a => a.blockers.includes(card.id)).map(a => `Blocks ${this.nameOf(a.attacker)}`),
+      ...this.combat.filter(a => a.blockers.includes(card.id)).map(a => `Blocks ${this.nameOf(a.attacker)}`),
     ].filter(Boolean)
     const list = facts.length ? h('ul', {}, facts.map(f => h('li', {}, symbols(f)))) : null
     const picture = this.picture(card)
@@ -888,7 +923,7 @@ export class View {
       ...this.toggle(() => {
         const others = settings.stopAt[whose].filter(s => !these.includes(s))
         settings.stopAt = { ...settings.stopAt, [whose]: on ? others : [...others, ...these] }
-        this.onStops?.()
+        this.onSettings?.()
       }),
     }, h('i'))
   }
@@ -968,14 +1003,25 @@ export class View {
 
     const [kind] = kindOf(this.state.decision)
     const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice))
-    const buttons = this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
+    const buttons = table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
       h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
-    if (table.attacks.length > 1) buttons.push(h('button.quiet', { onclick: () => table.attackWithAll() }, 'Attack with all'))
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
       buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, 'Skip to next turn'))
     }
     if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
     return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
+  }
+
+  /** Nobody fights before the player presses the first one of these. */
+  fightButtons() {
+    const { table } = this
+    const { view, decision } = this.state
+    const mine = fighters(view, decision.acts_for ?? view.viewer, this.combat).length
+    const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', 'No blocks']
+    return [
+      table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
+      table.attacks.length > 1 ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Pick the others' : 'Pick all') : null,
+    ]
   }
 
   /** For long lists, such as every card name: type a part and press Enter. */
@@ -1197,7 +1243,8 @@ export class View {
     const { settings } = this.table
     const { view } = this.state
     const option = (value, label, current) => h('option', { value, selected: value === String(current) }, label)
-    const changed = () => { this.table.run() }
+    const changed = () => { this.onSettings?.(); this.table.run() }
+    const check = (key, label) => h('label', {}, h('input', { type: 'checkbox', checked: settings[key], onchange: e => { settings[key] = e.target.checked; changed() } }), ` ${label}`)
     const leave = view.result || this.table.watching || view.players[view.viewer].lost
     // The bar above such a game has what is missing here.
     const { online } = this.table
@@ -1209,12 +1256,11 @@ export class View {
           option('useful', 'at useful moments', settings.stops),
           option('possible', 'whenever I can act', settings.stops),
           option('always', 'at every step', settings.stops))),
-        online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value) } },
+        online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value); this.onSettings?.() } },
           option('900', 'slow', settings.delay), option('400', 'normal', settings.delay), option('0', 'instant', settings.delay))),
-        h('label', {}, h('input', { type: 'checkbox', checked: settings.autoPay, onchange: e => { settings.autoPay = e.target.checked; changed() } }), ' Pay mana for me'),
-        Object.keys(this.table.guests).length
-          ? h('label', {}, h('input', { type: 'checkbox', checked: settings.reasons, onchange: e => { settings.reasons = e.target.checked } }), ' Show what the AI thinks')
-          : null,
+        check('endTurn', 'Wait for “End turn” in my turns'),
+        check('autoPay', 'Pay mana for me'),
+        Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
@@ -1252,7 +1298,7 @@ export class View {
       this.arrows.append(group)
     }
     const key = t => (t.player !== undefined ? `p${t.player}` : t.object)
-    for (const a of view.combat) {
+    for (const a of this.combat) {
       for (const b of a.blockers) arrow(b, a.attacker, 'block')
       // With one opponent it is clear who is attacked.
       if (view.players.length > 2 || a.defender.object !== undefined) arrow(a.attacker, key(a.defender), 'aim')

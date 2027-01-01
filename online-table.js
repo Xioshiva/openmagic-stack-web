@@ -104,6 +104,7 @@ export class OnlineTable extends AnyTable {
     if (update.undone) this.log.push('The server went back to a moment before this. The game goes on from there.')
     for (const { text } of update.events) if (typeof text === 'string') this.log.push(this.withNames(text, update.names))
     this.newest = update
+    this.renewStops()
     if (this.learning) return
     this.learning = true
     while (this.state !== this.newest && !this.closed) {
@@ -121,8 +122,30 @@ export class OnlineTable extends AnyTable {
 
   /** Tells the server what it may answer. That counts from the next question on. */
   sendSettings() {
-    const { stops, stopAt, fullControl, autoPay } = this.settings
-    this.online.send({ type: 'prefs', stops, stop_at: stopAt, full_control: fullControl, auto_pay: autoPay, skip: this.skip })
+    const { stops, fullControl, autoPay } = this.settings
+    this.sentStops = this.stopAt
+    this.online.send({ type: 'prefs', stops, stop_at: this.sentStops, full_control: fullControl, auto_pay: autoPay, skip: this.skip })
+  }
+
+  /**
+   * The stops that the server needs to know. It has no word for `settings.endTurn`. A stop says the same, but
+   * it would also end the skipping, so the server hears of it when the player does not skip this turn.
+   */
+  get stopAt() {
+    const { stopAt, endTurn } = this.settings
+    const view = this.newest?.view
+    if (!endTurn || (view && progress(view, this.skip) !== 'past')) return stopAt
+    return { ...stopAt, mine: [...new Set([...stopAt.mine, 'postcombat_main'])] }
+  }
+
+  renewStops() {
+    if (this.sentStops.mine.length !== this.stopAt.mine.length) this.sendSettings()
+  }
+
+  endSkip(option) {
+    if (!this.endsSkip(option)) return
+    this.skip = null
+    this.renewStops()
   }
 
   /** After the player changed the settings. */
@@ -160,7 +183,7 @@ export class OnlineTable extends AnyTable {
   async choose(option) {
     // A click can come from a page that was drawn before the newest question.
     if (!this.myTurnToChoose || !this.state.decision.options.includes(option)) return
-    if (this.endsSkip(option)) this.skip = null
+    this.endSkip(option)
     await this.answer('choose', { option: option.index })
   }
 
@@ -169,7 +192,7 @@ export class OnlineTable extends AnyTable {
     if (this.busy) return
     this.busy = true
     for (const option of options) {
-      if (this.endsSkip(option)) this.skip = null
+      this.endSkip(option)
       const next = new Promise(done => { this.onState = done })
       if (!await this.answer('choose', { option: option.index })) break
       await Promise.race([next, wait(PATIENCE)])

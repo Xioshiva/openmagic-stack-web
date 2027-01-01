@@ -9,8 +9,49 @@ import { packs } from './packs/index.js'
 await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
 
 let asked = 0
-let attacks = 0
+const fought = { attack: 0, block: 0 }
 const seen = new Set()
+
+const json = x => JSON.stringify(x)
+/** Who fights whom, as [attacker, defender or null, blocker or null]. */
+const pairs = combat => combat.flatMap(a => [[a.attacker, a.defender, null], ...a.blockers.map(b => [a.attacker, null, b])]).map(json)
+
+/** Plans a fight, changes its mind, and begins it. The engine hears of it only then. */
+async function planFight(table, step) {
+  const { options, kind } = table.state.decision
+  const { revision, view } = table.state
+  const ways = options.filter(o => o.choice !== 'done')
+  const known = pairs(view.combat)
+  if (step % 4 === 1 && table.attacks.length) table.pickAll()
+  else for (const [i, o] of ways.entries()) if ((i + step) % 3) table.toggleFight(o)
+  for (const o of table.planned.filter((_, i) => (i + step) % 5 === 0)) {
+    table.toggleFight(o)
+    assert(!table.planned.includes(o))
+  }
+  if (!table.canFight) table.toggleFight(ways[0])
+  const plan = pairs(table.combat)
+  assert.equal(plan.length, known.length + table.planned.length)
+  assert(known.every(p => plan.includes(p)))
+  assert.equal(table.state.revision, revision)
+  if (table.planned.length) assert.equal(table.skipOption, undefined)
+  // What the engine has heard before anybody does anything else.
+  let after
+  table.run = () => {
+    after = table.state
+    delete table.run
+    return table.run()
+  }
+  const { length } = table.log
+  await table.fight()
+  delete table.run
+  if (after?.decision?.kind === kind) return assert(table.error, 'nobody says why the fight did not begin')
+  assert.equal(table.error, null)
+  assert.equal(table.planned.length, 0)
+  const real = pairs(after.view.combat)
+  if (!table.log.slice(length).some(l => l.includes(' could not '))) assert.deepEqual([...real].sort(), [...plan].sort())
+  if (plan.length > known.length) fought[kind === 'declare_attackers' ? 'attack' : 'block']++
+}
+
 async function playGame(setup, settings) {
   const table = new Table(engine, setup, { delay: 0, ...settings }, () => {})
   await table.run()
@@ -29,12 +70,9 @@ async function playGame(setup, settings) {
       seen.add(price)
     }
     if (table.state.can_take_back && step % 5 === 0) await table.takeBack()
-    else if (table.attacks.length && step % 3) {
-      const attacked = () => table.log.filter(l => l.includes(' attacks ')).length
-      const [before, more] = [attacked(), table.attacks.length + fighters(table.state.view, 0).length]
-      await table.attackWithAll()
-      assert(attacked() >= before + more)
-      attacks++
+    else if (table.fightAsked && step % 4) {
+      await planFight(table, step)
+      table.error = null
     }
     else if (step % 97 === 96) await table.skipTo(step % 2 ? undefined : steps[step % steps.length])
     else await table.choose(options.find(o => o.choice.play_land) ?? options[(step * 7) % options.length])
@@ -130,6 +168,23 @@ assert.equal(autoChoice(only('done'), settings).choice, 'done')
 assert.equal(autoChoice(only('done'), { ...settings, fullControl: true }), undefined)
 assert.equal(autoChoice(state('draw', { controller: 0 }), { ...settings, fullControl: true }, nextTurn), undefined)
 assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).choice, 'auto_pay')
+
+// The player ends their own turn, also with nothing left to use. Skipping it still works, unless they marked a stop.
+{
+  const passes = (step, active, ...stack) => {
+    const s = state(step, ...stack)
+    return { ...s, view: { ...s.view, active }, decision: { kind: 'priority', options: [{ index: 0, choice: 'pass' }] } }
+  }
+  const end = { ...settings, endTurn: true }
+  const ask = (...args) => autoChoice(...args) === undefined
+  assert(ask(passes('postcombat_main', 0), end))
+  assert(!ask(passes('postcombat_main', 0), settings))
+  assert(!ask(passes('postcombat_main', 1), end))
+  assert(!ask(passes('precombat_main', 0), end))
+  assert(!ask(passes('postcombat_main', 0, { controller: 1 }), end))
+  assert(!ask(passes('postcombat_main', 0), end, nextTurn))
+  assert(ask(passes('postcombat_main', 0), { ...end, stopAt: { mine: ['postcombat_main'], theirs: [] } }, nextTurn))
+}
 
 // Cards that an effect shows are a question with one answer. The player has to see them, also while skipping.
 {
@@ -240,6 +295,10 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   }
   // Without stops nobody is asked there, and skipping passes everything else.
   for (const turn of await watch({}, hurry)) assert(!turn?.steps.has('upkeep') && !turn?.steps.has('begin_combat'))
+  const ended = Array.from(await watch({ endTurn: true }, pass))
+  const first = ended.findIndex(t => t?.mine)
+  const own = ended.filter((_, i) => i % 2 === first % 2)
+  assert(own.length > 3 && own.every(t => t?.steps.has('postcombat_main')), `${own.length} turns`)
   // Full control asks in every step that comes, and does not skip.
   const turns = await watch({ fullControl: true }, pass)
   for (const { steps: seen } of turns) for (const step of ['upkeep', 'precombat_main', 'begin_combat', 'end_combat', 'postcombat_main', 'end']) assert(seen.has(step), step)
@@ -251,6 +310,29 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   table.setFullControl(true)
   await table.skipTo()
   assert.deepEqual([table.skip, table.state.revision], [null, revision])
+}
+
+// A record goes on where the game was, with everything in the log, and comes to the same end.
+{
+  engine.useCards()
+  const deck = JSON.parse(engine.parseDeck('30 Forest\n30 Timber Bear'))
+  const setup = { format: 'open', seed: 5, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }
+  const table = new Table(engine, setup, { delay: 0, ...settings }, () => {})
+  await table.run()
+  const next = t => t.choose(t.state.decision.options.find(o => o.choice.play_land || o.choice.cast) ?? t.state.decision.options[0])
+  while (table.state.view.turn < 6) await next(table)
+  const record = table.game.record()
+  const again = new Table(engine, null, { delay: 0, ...settings }, () => {}, {}, record)
+  await again.run()
+  // Of what happened, only what is new since the last answer comes each time.
+  const now = ({ state: { events, ...state }, log, game }) => [state, log, game.record()]
+  assert.deepEqual(now(again), now(table))
+  assert.deepEqual(again.setup.seats, setup.seats.map(s => ({ ...s, deck: again.setup.seats[0].deck })))
+  await next(again)
+  assert(again.state.revision > table.state.revision)
+  const other = JSON.stringify({ ...JSON.parse(record), engine: 'another one' })
+  assert.throws(() => new Table(engine, null, settings, () => {}, {}, other), { refused: true })
+  assert.throws(() => new Table(engine, { ...setup, format: 'none' }, settings, () => {}), { refused: false })
 }
 
 // Whoever attacks or blocks on the way to a later step stays in that combat.
@@ -270,14 +352,16 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
     const skipping = table.skip?.turn === view.turn
     if (kind === 'declare_attackers' && did('attack') && !fighters(view, 0).length) {
       const way = ['attack', 'all', 'none'][combats++ % 3]
-      if (way === 'attack') await table.choose(did('attack'))
-      else if (way === 'all') await table.attackWithAll()
-      else await table.skipTo('end')
+      if (way === 'attack') table.toggleFight(did('attack'))
+      else if (way === 'all') table.pickAll()
+      if (way === 'none') await table.skipTo('end')
+      else await table.fight()
       if (skipping) count[way]++
       if (way === 'none') assert(table.state.view.turn > view.turn || !fighters(table.state.view, 0).length)
       else assert.equal(table.skip, null, way)
     } else if (did('block') && skipping) {
-      await table.choose(did('block'))
+      table.toggleFight(did('block'))
+      await table.fight()
       count.block++
       assert.equal(table.skip, null, 'block')
     } else if (kind === 'priority' && !did('play_land') && !did('cast')) await table.skipTo()
@@ -285,6 +369,124 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
     assert.equal(table.error, null)
   }
   for (const [way, n] of Object.entries(count)) assert(n, way)
+}
+
+// A fight is planned first, and can be changed until it begins. The rules can want something else.
+{
+  const can = ability => ({ cost: '{0}', abilities: [{ static: { affects: 'this', gives: [ability] } }] })
+  engine.useCards(JSON.stringify([
+    creature('Bear', 2, 2, { cost: '{0}' }), creature('Wall', 0, 9, { cost: '{0}', keywords: ['defender'] }),
+    creature('Brute', 2, 2, can({ rule: 'must_attack' })), creature('Guard', 1, 9, can({ block_more: 1 })),
+    creature('Tiger', 1, 1, can({ combat: { max_blockers: 1 } })), creature('Giant', 1, 1, can({ combat: { min_blockers: 3 } })),
+    creature('Sneak', 1, 1, { cost: '{0}', keywords: ['menace'] }),
+    { ...land('Forest'), supertypes: ['basic'], subtypes: ['Forest'] },
+    { name: 'Toll', cost: '{0}', supertypes: ['legendary'], types: ['enchantment'], abilities: [{ attack_cost: { cost: '{1}' } }] },
+  ]))
+  /** A game up to the first time that Ann has to say who does this. Ben uses and attacks with what he has. */
+  const until = async (kind, mine, theirs, ready = () => true) => {
+    const deck = names => ({ main: names.map(name => [name, 60 / names.length]) })
+    const first = (options, ...names) => names.map(name => options.find(o => choiceOf(o)[0] === name)).find(Boolean) ?? options[0]
+    const ben = { choose: async ({ decision: { options } }) => ({ option: first(options, 'cast', 'attack', 'pass', 'done').index }) }
+    const seats = [{ name: 'Ann', deck: deck(mine) }, { name: 'Ben', deck: deck(theirs), bot: 'rules' }]
+    const table = new Table(engine, { format: 'open', seed: 4, seats }, { delay: 0, fullControl: true, autoPay: true }, () => {}, { 1: ben })
+    await table.run()
+    for (let i = 0; table.state.decision.kind !== kind || !ready(table); i++) {
+      assert(i < 300 && !table.state.view.result, `${kind}: ${mine} / ${theirs}`)
+      const { options } = table.state.decision
+      await table.choose(first(options, 'play_land', 'cast', 'pass', 'done'))
+    }
+    return table
+  }
+  const nameOf = (table, id) => table.state.view.battlefield.find(c => c.id === id).now.name
+  /** Plans for creatures with this name, as many as there are in `whom`: who they attack or block. */
+  const plan = (table, name, ...whom) => {
+    for (const target of whom) {
+      const taken = table.planned.map(o => o.choice.block?.blocker ?? o.choice.attack.attacker)
+      const option = table.state.decision.options.find(({ choice: { attack, block } }) => {
+        const id = attack?.attacker ?? block?.blocker
+        return id !== undefined && nameOf(table, id) === name && !taken.includes(id) && (attack || block.attacker === target)
+      })
+      assert(option, `${name} can do that`)
+      table.toggleFight(option)
+    }
+  }
+  const attackers = (table, name) => table.state.view.combat.filter(a => nameOf(table, a.attacker) === name).map(a => a.attacker)
+  const inPlay = (table, name) => table.state.view.battlefield.filter(c => c.now.controller === 0 && c.now.name === name).length
+
+  // One creature alone: nothing happens before the button is pressed, and it can stay at home.
+  const quiet = await until('declare_attackers', ['Bear'], ['Wall'])
+  const { revision } = quiet.state
+  quiet.settings.fullControl = false
+  plan(quiet, 'Bear', null)
+  assert.deepEqual([quiet.combat.length, quiet.state.view.combat.length, quiet.state.revision], [1, 0, revision])
+  assert.equal(quiet.skipOption, undefined)
+  quiet.toggleFight(quiet.planned[0])
+  assert.deepEqual([quiet.combat.length, quiet.canFight, quiet.skipOption.choice], [0, true, 'done'])
+  quiet.settings.fullControl = true
+  await quiet.fight()
+  assert.deepEqual([quiet.state.view.combat.length, quiet.fightAsked], [0, null])
+
+  // Somebody has to attack, and the plan leaves them at home.
+  const bound = await until('declare_attackers', ['Bear', 'Brute'], ['Wall'], t => inPlay(t, 'Bear') && inPlay(t, 'Brute') > 1)
+  const brutes = Array(inPlay(bound, 'Brute')).fill(null)
+  assert(!bound.canFight)
+  plan(bound, 'Bear', null)
+  await bound.fight()
+  assert.equal(bound.error, 'Somebody else has to attack as well')
+  assert(!bound.canFight)
+  plan(bound, 'Brute', ...brutes)
+  await bound.fight()
+  assert.deepEqual([bound.error, attackers(bound, 'Bear').length, attackers(bound, 'Brute').length], [null, 1, brutes.length])
+
+  // There is not enough mana for everybody.
+  const toll = await until('declare_attackers', ['Bear', 'Forest'], ['Toll'], t => inPlay(t, 'Bear') > inPlay(t, 'Forest'))
+  toll.pickAll()
+  const picked = toll.planned.length
+  await toll.fight()
+  const went = attackers(toll, 'Bear').length
+  assert(picked > went && went, `${went} of ${picked}`)
+  assert.match(toll.log.join('\n'), /Bear could not attack as well/)
+
+  // Blocks: two that can only block together, one that can block twice, and one blocker too many.
+  const four = t => ['Sneak', 'Tiger', 'Giant'].every(name => attackers(t, name).length) && inPlay(t, 'Bear') > 3 && inPlay(t, 'Guard')
+  const block = await until('declare_blockers', ['Bear', 'Guard'], ['Sneak', 'Tiger', 'Giant'], four)
+  const [sneak, tiger, giant] = ['Sneak', 'Tiger', 'Giant'].map(name => attackers(block, name)[0])
+  const before = block.state.revision
+  plan(block, 'Bear', sneak)
+  await block.fight()
+  assert.equal(block.error, 'Sneak can only be blocked by two or more creatures together')
+  assert.equal(block.state.revision, before)
+  plan(block, 'Bear', tiger, sneak, tiger)
+  await block.fight()
+  const blocked = id => block.state.view.combat.find(a => a.attacker === id).blockers.length
+  assert.equal(block.error, "Bear can't block like this together with the others")
+  assert.deepEqual([sneak, tiger].map(blocked), [2, 1])
+  plan(block, 'Guard', giant)
+  await block.fight()
+  // This one needs three, which the page can't know before.
+  assert.equal(block.error, 'Giant needs more blockers')
+  assert(!block.canFight)
+  plan(block, 'Bear', giant, giant)
+  await block.fight()
+  assert.deepEqual([block.error, block.fightAsked, blocked(giant)], [null, null, 3])
+
+  // The engine wants to hear of both who block this one before it hears of anybody else.
+  const mixed = await until('declare_blockers', ['Bear'], ['Sneak', 'Tiger'], t => attackers(t, 'Sneak').length && attackers(t, 'Tiger').length && inPlay(t, 'Bear') > 2)
+  const [sly, other] = ['Sneak', 'Tiger'].map(name => attackers(mixed, name)[0])
+  plan(mixed, 'Bear', sly, other, sly)
+  await mixed.fight()
+  const on = id => mixed.state.view.combat.find(a => a.attacker === id).blockers.length
+  assert.deepEqual([mixed.error, mixed.fightAsked, on(sly), on(other)], [null, null, 2, 1])
+
+  // The page can't know before either who can block twice. It says so once.
+  const twice = await until('declare_blockers', ['Guard'], ['Bear'], t => t.state.view.combat.length > 2)
+  const [one, two] = attackers(twice, 'Bear')
+  plan(twice, 'Guard', one)
+  await twice.fight()
+  assert.equal(twice.error, 'Guard can block one more attacker, if you like')
+  twice.toggleFight(twice.state.decision.options.find(o => o.choice.block?.attacker === two && twice.state.view.combat[0].blockers.includes(o.choice.block.blocker)))
+  await twice.fight()
+  assert.deepEqual([twice.error, twice.fightAsked, ...twice.state.view.combat.map(a => a.blockers.length)].slice(0, 5), [null, null, 1, 1, 0])
 }
 
 // Players from outside the engine. Whatever they do, the game goes on.
@@ -335,5 +537,5 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   assert.equal(draws, 0)
 }
 
-assert(attacks > 10)
-console.log(`ok: ${asked} choices`)
+assert(fought.attack > 10 && fought.block > 10, json(fought))
+console.log(`ok: ${asked} choices, ${fought.attack} attacks and ${fought.block} blocks`)
