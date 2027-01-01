@@ -310,7 +310,7 @@ export class View {
     const asked = this.table.toOrder
     if (!asked?.cards.every(id => this.find(id))) return false
     const key = `${this.state.revision} ${asked.cards}`
-    if (this.order?.key !== key) this.order = { key, cards: asked.cards, place: asked.away, top: asked.cards, away: [] }
+    if (this.order?.key !== key) this.order = { key, cards: asked.cards, place: asked.away, bottom: asked.bottom, top: asked.cards, away: [] }
     return true
   }
 
@@ -1292,7 +1292,7 @@ export class View {
 
   /** Cards that go into a library: the player drags them into order, or away, and confirms once. */
   orderWindow() {
-    const { top, away, place } = this.order
+    const { top, away, place, bottom } = this.order
     const one = top.length + away.length === 1
     const owner = this.find([...top, ...away][0]).owner
     const whose = owner === this.state.view.viewer ? 'your' : `${this.state.names[owner]}'s`
@@ -1306,10 +1306,9 @@ export class View {
     }
     return h('section.window.order', { 'aria-label': this.question() },
       h('header', {}, h('h2', {}, this.question())),
-      // After some effects the cards go to the bottom, and the engine does not say so.
-      place
-        ? zone('top', `On top of ${whose} library`, one ? '' : '(the left card is the top one)', top)
-        : zone('top', `In ${whose} library`, '(the left card lies highest)', top),
+      bottom
+        ? zone('top', `On the bottom of ${whose} library`, '(the right card is the lowest)', top)
+        : zone('top', `On top of ${whose} library`, one ? '' : '(the left card is the top one)', top),
       place ? zone('away', place === 'bottom' ? `On the bottom of ${whose} library` : `In ${whose} graveyard`, place === 'bottom' && !one ? '(the right card is the lowest)' : '', away) : null,
       h('footer', {},
         h('p.small', {}, 'Drag the cards, or use the buttons.'),

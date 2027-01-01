@@ -278,13 +278,14 @@ export class AnyTable {
   /**
    * The cards that the player puts into a library in the order they like, from the top down, or null:
    * {cards, away}. `away` says where else they may go, after a scry or a surveil: "bottom" or "graveyard".
+   * With `bottom`, the library gets all of them below its other cards.
    */
   get toOrder() {
     if (!this.myTurnToChoose) return null
     const { decision, view } = this.state
-    const [kind] = kindOf(decision)
+    const [kind, info] = kindOf(decision)
     const cards = decision.options.map(o => o.choice.object).filter(id => id !== undefined)
-    if (kind === 'order_top') return { cards, away: null }
+    if (kind === 'order_top') return { cards, away: null, bottom: info.bottom }
     const away = { to_bottom: 'bottom', to_graveyard: 'graveyard' }[kind]
     // After a mulligan, the same question is about cards in the hand.
     const shown = id => view.looking_at.some(c => c.id === id && c.zone === 'library')
