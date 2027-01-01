@@ -120,7 +120,7 @@ export function joinScreen({ modes, problem = '', onSeat }) {
   const screen = h('div.start', {
     onkeydown: e => { if (e.key === 'Enter' && e.target.matches('input')) (code.value && e.target !== key ? join : make).click() },
   },
-    h('h1', {}, 'OpenMagic Stack test table'), modes,
+    h('h1', {}, 'OpenMagic Stack'), modes,
     h('p', {}, 'Play with two to six people, with bots in free seats. One of you makes a room and gives its code to the others.'),
     h('div.fields', {}, h('label', {}, 'Server ', address), h('label', {}, 'Your name ', name)),
     h('div.ways', {},

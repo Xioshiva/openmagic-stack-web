@@ -14,6 +14,8 @@ import { h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
 const settings = savedSettings()
+/** What the menu calls the engine's own bots. */
+const botNames = { rules: 'the normal bot', random: 'an easy bot, which plays at random' }
 let packId = packs[saved('start')?.pack] ? saved('start').pack : Object.keys(packs)[0]
 let players = {}
 /** Resolves when the engine is loaded. */
@@ -67,8 +69,8 @@ async function startScreen() {
       root.querySelector('.start [name=pack]')?.focus()
     },
   }))
-  const top = [h('h1', {}, 'OpenMagic Stack test table'), modes('alone'),
-    h('p', {}, 'Play against bots. The rules come from the engine; this page only draws them.')]
+  const top = [h('h1', {}, 'OpenMagic Stack'), modes('alone'),
+    h('p', {}, 'Choose a deck for yourself and one for your opponents. The game knows all the rules.')]
   const note = h('p', { role: 'status' }, 'Loading the cards…')
   const waiting = h('div.start', {}, ...top, cards, note)
   root.replaceChildren(waiting)
@@ -125,6 +127,11 @@ async function startScreen() {
   })
   showFormat()
 
+  const more = h('details.more', { open: last.who === 'bot' }, h('summary', {}, 'More choices'),
+    h('div.fields', {},
+      h('label', {}, 'Your seat ', pick('who', [['me', 'I play'], ['bot', 'A bot plays, I watch']])),
+      h('label', {}, 'Shuffle number ', h('input', { name: 'seed', inputMode: 'numeric', placeholder: 'by chance', size: 12 }))),
+    h('p.small', {}, 'The same number and the same decks give the same game again, for example to show somebody a mistake.'))
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
   const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, keptGame(),
@@ -132,10 +139,11 @@ async function startScreen() {
     h('div.decks', {}, deckFields),
     h('div.fields', {},
       h('label', {}, 'Your name ', h('input', { name: 'name', value: 'Player', size: 10, maxLength: 30 })),
-      h('label', {}, 'Your seat ', pick('who', [['me', 'I play'], ['bot', 'a bot plays, I watch']])),
       h('label', {}, 'Opponents ', opponents),
-      h('label', {}, 'Bot ', pick('bot', [...JSON.parse(engine.bots()).map(b => [b, b]), ...Object.entries(players).map(([id, p]) => [id, p.name])])),
-      h('label', {}, 'Seed ', h('input', { name: 'seed', inputMode: 'numeric', placeholder: 'random', size: 12, title: 'The same seed and decks give the same shuffles' }))),
+      h('label', {}, 'Played by ', pick('bot', [
+        ...JSON.parse(engine.bots()).map(id => [id, botNames[id] ?? id]), ...Object.entries(players).map(([id, p]) => [id, p.name]),
+      ]))),
+    more,
     h('p.problem', { role: 'alert' }),
     start,
     h('p.small', {}, pack.credit ?? 'Unofficial fan project, not affiliated with Wizards of the Coast.'))
@@ -165,7 +173,7 @@ async function startScreen() {
     start.textContent = 'Loading cards…'
     try {
       const seed = data.get('seed').trim() || String(crypto.getRandomValues(new Uint32Array(1))[0])
-      if (!/^\d+$/.test(seed)) throw new Error('The seed must be a whole number.')
+      if (!/^\d+$/.test(seed)) throw new Error('The shuffle number must be a whole number.')
       const format = chosen.id
       const deck = async (field, owner) => {
         const { list } = await field.take().catch(e => { throw new Error(`${owner}: ${e.message}`) })
