@@ -54,6 +54,9 @@ for (const [id, pack] of Object.entries(packs)) {
     assert.deepEqual(JSON.parse(engine.checkDeck('sixty_card', deck)), [], `${id}: ${name}`)
     return JSON.parse(deck)
   })
+  for (const [name, list] of Object.entries(pack.commander ?? {})) {
+    assert.deepEqual(JSON.parse(engine.checkDeck('commander', engine.parseDeck(list))), [], `${id}: ${name}`)
+  }
   for (const stops of ['useful', 'possible', 'always']) {
     for (const [i, deck] of parsed.entries()) {
       const seats = [{ name: 'Ann', deck }, { name: 'Bot', deck: parsed[(i + 1) % parsed.length], bot: 'rules' }]

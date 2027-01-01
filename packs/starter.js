@@ -1,4 +1,6 @@
 // The engine's own starter set. See packs/README.md for what a pack is.
+import commander from './starter-commander.js'
+
 const decks = {
   'Red and green: creatures and burn': `16 Mountain
 8 Forest
@@ -44,4 +46,5 @@ export default {
   name: 'Starter set (original cards, no pictures)',
   load: () => undefined,
   decks,
+  commander,
 }

@@ -1,5 +1,7 @@
 // Real Magic cards. The repository holds only names and rules for the engine;
 // the player's browser gets the pictures from Scryfall.
+import commander from './real-commander.js'
+
 const decks = {
   'Red: goblins': `22 Mountain
 4 Raging Goblin
@@ -107,6 +109,7 @@ export default {
   name: 'Real Magic cards, with pictures',
   load,
   decks,
+  commander,
   pictures: { printings },
   credit: 'Card names and pictures belong to Wizards of the Coast. Pictures come from Scryfall. This is an unofficial fan project, not approved by either.',
 }
