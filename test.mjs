@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { adviceFor, wordsFor } from './deck-import.js'
+import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -109,27 +111,51 @@ async function playGame(setup, settings) {
 // Node does not fetch files, so a pack that lies next to the page is read here.
 globalThis.fetch = async url => ({ ok: true, text: () => readFile(url, 'utf8') })
 
+// Lists and links from other websites.
+const read = list => readList(packs.real, list, 'sixty_card')
+const elsewhere = await read("1x Krenko, Mob Boss (ddn) 24 [Commander{top}]\n1x Lim-Dul's Vault (ALL) 107 *F* [Ramp]\n2 Forest\n1 Nothing Like This\nSideboard\n1 Fire/Ice")
+assert.equal(wordsFor(elsewhere), '5 cards and 1 in the sideboard, led by Krenko, Mob Boss. Not known here: Nothing Like This.')
+assert.deepEqual(JSON.parse(engine.parseDeck(elsewhere.list)), elsewhere.deck)
+assert.equal(wordsFor(await read('1 Forest')), '1 card.')
+for (const list of ['', '4 Shock', '4 Shock\n20 Mountain', 'Mr. Foxglove']) assert.equal(adviceFor(list), null)
+assert.match(adviceFor('https://www.mtgtop8.com/event?e=1&d=2&f=EDH'), /On MTGTop8/)
+assert.match(adviceFor('example.com/deck/1'), /Copy the list/)
+
+// A list in a format with commanders: which of its cards can lead it.
+const goblins = '1 Goblin Guide\n1 Krenko, Mob Boss\n1 Lightning Bolt\n1 Kiki-Jiki, Mirror Breaker\n30 Mountain'
+const { ways } = await readList(packs.real, goblins, 'commander')
+assert.deepEqual(ways.map(w => w.name).sort(), ['Kiki-Jiki, Mirror Breaker', 'Krenko, Mob Boss'])
+assert.match(ways.find(w => w.name === 'Krenko, Mob Boss').list, /^Commander\n1 Krenko, Mob Boss\n\nDeck\n(?![^]*Krenko)/)
+assert.deepEqual((await read(goblins)).ways, [])
+
 for (const [id, pack] of Object.entries(packs)) {
-  engine.useCards(await pack.load())
-  const parsed = Object.entries(pack.decks).map(([name, list]) => {
-    const deck = engine.parseDeck(list)
-    assert.deepEqual(JSON.parse(engine.checkDeck('sixty_card', deck)), [], `${id}: ${name}`)
-    return JSON.parse(deck)
-  })
-  for (const [name, list] of Object.entries(pack.commander ?? {})) {
-    assert.deepEqual(JSON.parse(engine.checkDeck('commander', engine.parseDeck(list))), [], `${id}: ${name}`)
-  }
-  for (const stops of ['useful', 'possible', 'always']) {
-    for (const [i, deck] of parsed.entries()) {
-      const seats = [{ name: 'Ann', deck }, { name: 'Bot', deck: parsed[(i + 1) % parsed.length], bot: 'rules' }]
-      await playGame({ seed: 7 + i, seats }, { stops, autoPay: i % 2 === 0, hits: i % 2 === 0 })
+  const formats = await withCards(pack, () => JSON.parse(engine.formats()))
+  // Each format with its decks, and their rules checked again by the game.
+  for (const format of formats) {
+    const ready = await readyDecks(pack, format.id)
+    assert(ready.length >= 2, `${id}: ${format.id} has ${ready.length} decks`)
+    assert.match(formatInWords(format), /\d life.*, \d to \d players$/)
+    const parsed = ready.map(({ name, list }) => {
+      const deck = engine.parseDeck(list)
+      assert.deepEqual(JSON.parse(engine.checkDeck(format.id, deck)), [], `${id}: ${name}`)
+      return JSON.parse(deck)
+    })
+    const game = (i, stops, seed = 7 + i) => {
+      const seats = [{ name: 'Ann', deck: parsed[i] }, { name: 'Bot', deck: parsed[(i + 1) % parsed.length], bot: 'rules' }]
+      return playGame({ format: format.id, seed, seats }, { stops, autoPay: i % 2 === 0, hits: i % 2 === 0 })
     }
+    if (format.id !== 'sixty_card') await game(0, 'useful')
+    else for (const stops of ['useful', 'possible', 'always']) for (const i of parsed.keys()) if (i < 5) await game(i, stops)
   }
-  const [deck, theirs] = parsed
+  const [deck, theirs] = (await readyDecks(pack, 'sixty_card')).map(d => JSON.parse(engine.parseDeck(d.list)))
   const bots = ['Bot 1', 'Bot 2', 'Bot 3'].map(name => ({ name, deck: theirs, bot: 'rules' }))
   await playGame({ format: 'open', seed: 3, seats: [{ name: 'Ann', deck }, ...bots] }, { stops: 'useful', autoPay: true, hits: true })
 }
 for (const words of [/ attacked you with /, / cast .*; attacked /, /^You lost \d+ life/, / used /]) assert(told.some(l => words.test(l)), words)
+assert.equal((await readyDecks(packs.real, 'sixty_card'))[0].name, packs.real.easy[0])
+// The cards of one pack with the formats of another, as on a server that has both: none of them is allowed in Modern.
+assert.equal((await readyDecks(packs.starter, 'modern', packs.real)).length, 0)
+assert.notEqual((await readyDecks(packs.starter, 'sixty_card', packs.real)).length, 0)
 
 // Cards with several faces, and other ways to pay for a card.
 const creature = (name, power, toughness, more) => ({ name, types: ['creature'], power, toughness, ...more })

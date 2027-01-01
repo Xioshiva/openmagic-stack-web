@@ -1,14 +1,11 @@
 // The screens around a game with others: finding a room, and the lobby where everybody gets ready.
 // Names come from strangers. h() never reads text as HTML.
+import { DeckField, deckOptions } from './deck-field.js'
 import { Online } from './online.js'
 import { sentence } from './online-table.js'
-import { packs } from './packs/index.js'
 import { save, saved, tabStorage } from './storage.js'
 import { h } from './view.js'
 
-const OWN = 'own'
-/** More than any real deck, and less than the server takes in one message. */
-const LONGEST_LIST = 20_000
 const CREDIT = 'Unofficial fan project, not affiliated with Wizards of the Coast.'
 
 const clocks = [
@@ -139,19 +136,6 @@ export function joinScreen({ modes, problem = '', onSeat }) {
   return screen
 }
 
-/** The decks to choose from in this format: [{pack, name, list}]. */
-function decksFor(format, cardSet) {
-  return Object.entries(packs).filter(([id]) => id === 'starter' || cardSet !== 'starter').flatMap(([, pack]) =>
-    Object.entries((format?.commander ? pack.commander : pack.decks) ?? {}).map(([name, list]) => ({ pack: pack.name, name, list })))
-}
-
-const options = (decks, last) => [
-  ...[...new Set(decks.map(d => d.pack))].map(pack => {
-    const group = h('optgroup', { label: pack })
-    group.append(...decks.flatMap((d, i) => (d.pack === pack ? [h('option', { value: i }, d.name)] : [])))
-    return group
-  }), ...last]
-
 /** A link that opens this page with the code filled in, if it came from a server. */
 function linkTo({ url, seat }) {
   if (!servedBy) return null
@@ -174,13 +158,13 @@ function signsFor(seat) {
 export const signsOf = seat => signsFor(seat).map(([word, title]) => h(`span.sign${word === 'bot' ? '' : '.now'}`, { title }, word))
 
 export class Lobby {
-  /** parts: elements that the lobby shows, and that live longer: {chat, voice}. */
-  constructor(online, { chat, voice, onLeave }) {
+  /** parts: elements that the lobby shows, and that live longer: {chat, voice}. cards: see RoomCards in main.js. */
+  constructor(online, { chat, voice, cards, onLeave }) {
     this.online = online
+    this.cards = cards
     const { welcome } = online
-    /** The list that the server has, and the one that the player wrote. */
+    /** The list that the server has. */
     this.sent = null
-    this.own = saved('online-deck')?.own ?? ''
     const select = (name, props) => h('select', { name, ...props })
 
     const code = online.seat.room
@@ -190,10 +174,9 @@ export class Lobby {
     this.addBot = h('button', { type: 'button', onclick: () => this.putBot() }, 'Add a bot')
     this.bots = h('div.fields', {}, this.addBot, h('label', {}, 'with ', this.botDeck))
 
-    this.deck = select('deck', { 'aria-label': 'Your deck', onchange: () => { this.showDeck(); this.changeDeck() } })
-    this.list = h('textarea', {
-      name: 'list', rows: 9, spellcheck: false, maxLength: LONGEST_LIST, 'aria-label': 'Your deck: card list',
-      placeholder: 'Commander\n1 Name of a card\n\nDeck\n30 Forest\n…', oninput: () => { this.own = this.list.value; this.changeDeck() },
+    this.deck = new DeckField({
+      label: 'Your deck', name: 'deck', rows: 9, own: saved('online-deck')?.own ?? '',
+      read: text => cards.read(text, online.room.options.format), onChange: () => this.changeDeck(),
     })
     this.problems = h('ul.problem', { role: 'alert' })
     this.ready = h('button', { type: 'button', onclick: () => this.getReady() })
@@ -206,7 +189,7 @@ export class Lobby {
     this.pace = select('pace', { onchange: change('pace_ms') })
     this.locked = h('input', { type: 'checkbox', name: 'locked', onchange: e => this.setOptions({ locked: e.target.checked }) })
     this.rules = h('fieldset', {}, h('legend', {}, 'Rules of this room'), h('div.fields', {},
-      h('label', {}, 'Deck rules ', this.format), h('label', {}, 'Seats ', this.count), h('label', {}, 'Time limit ', this.clock),
+      h('label', {}, 'Format ', this.format), h('label', {}, 'Seats ', this.count), h('label', {}, 'Time limit ', this.clock),
       h('label', {}, 'Bots play ', this.pace), h('label', {}, this.locked, ' Nobody else can come in')))
 
     this.start = h('button', { type: 'button', onclick: () => this.act('start') }, 'Start the game')
@@ -220,7 +203,7 @@ export class Lobby {
           h('button.quiet', { type: 'button', onclick: onLeave }, 'Leave the room'))),
       h('div.main-part', {},
         h('section', {}, this.seats, this.bots),
-        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck, this.ready), this.problems, this.list),
+        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck.select, this.ready), this.problems, this.deck.list, this.deck.led, this.deck.told),
         this.rules,
         h('div.fields.go', {}, this.start, this.waits), this.problem),
       h('aside', {}, chat, voice))
@@ -272,23 +255,24 @@ export class Lobby {
 
   // ---- Decks ----
 
-  fillDecks(format) {
+  async fillDecks(format) {
     if (this.filledFor === format) return
     this.filledFor = format
-    this.decks = decksFor(this.deckRules, this.online.welcome.card_set)
-    this.deck.replaceChildren(...options(this.decks, [h('option', { value: OWN }, 'My own list')]))
-    this.botDeck.replaceChildren(...options(this.decks, [h('option', { value: OWN }, 'the list below')]))
-    const last = this.decks.findIndex(d => d.name === saved('online-deck')?.name)
-    this.deck.value = last >= 0 ? last : this.own || !this.decks.length ? OWN : 0
-    // Not the same deck for everybody.
-    this.botDeck.selectedIndex = Math.min(1, this.decks.length)
-    this.showDeck()
+    this.offer([])
+    this.deck.told.textContent ||= 'Loading the ready-made decks…'
+    const decks = await this.cards.decks(format).catch(() => null)
+    if (this.filledFor !== format) return
+    this.offer(decks ?? [])
+    // The server knows its formats and reads lists itself.
+    if (!decks) this.deck.told.textContent = 'The ready-made decks did not load. You can still paste your own list.'
   }
 
-  showDeck() {
-    const known = this.decks[this.deck.value]
-    this.list.readOnly = Boolean(known)
-    this.list.value = known?.list ?? this.own
+  offer(decks) {
+    const last = decks.findIndex(d => d.name === saved('online-deck')?.name)
+    this.deck.offer(decks, last >= 0 || this.deck.own ? last : 0)
+    this.botDeck.replaceChildren(...deckOptions(decks, 'the list below'))
+    // Not the same deck for everybody.
+    this.botDeck.selectedIndex = Math.min(1, decks.length)
   }
 
   /** Whoever changes their deck is not ready any more. */
@@ -303,13 +287,12 @@ export class Lobby {
     if (room.seats[room.you].ready) return this.act('ready', { ready: false })
     this.ready.disabled = true
     this.problems.replaceChildren()
-    const name = this.decks[this.deck.value]?.name ?? ''
-    const list = this.list.value
     try {
+      const { name, list } = await this.deck.take()
       if (!list.trim()) throw new Error('write down your cards first, one line for each, such as "24 Forest"')
       if (list !== this.sent) await this.online.request('deck', { list, name })
       this.sent = list
-      save('online-deck', { name, list, own: this.own })
+      save('online-deck', { name, list, own: this.deck.own })
       await this.online.request('ready', { ready: true })
     } catch (e) {
       const all = e.problems?.length ? e.problems.map(p => p.message) : [e.message]
@@ -321,13 +304,21 @@ export class Lobby {
     }
   }
 
-  putBot() {
+  async putBot() {
+    const { value } = this.botDeck
+    const { decks } = this.deck
+    let deck = decks[value]
+    try {
+      deck ??= await this.deck.take()
+    } catch (e) {
+      this.problems.replaceChildren(h('li', {}, e.message))
+      return
+    }
     const { room, welcome } = this.online
     const seat = room.seats.findIndex(s => s.kind === 'free')
-    const { value } = this.botDeck
-    this.act('bot', { seat, bot: welcome.bots[0], list: this.decks[value]?.list ?? this.list.value })
+    this.act('bot', { seat, bot: welcome.bots[0], list: deck.list })
     // The next one gets another deck.
-    if (this.decks[value]) this.botDeck.value = (Number(value) + 1) % this.decks.length
+    if (decks[value]) this.botDeck.value = (Number(value) + 1) % decks.length
   }
 
   // ---- Rules and the start ----

@@ -19,9 +19,10 @@ export class OnlinePage {
    * online: a connection that has a seat, or that comes back to one.
    * settings, onSettings: as for the view. saveRecord(view, record) gives the player a file.
    * onEnd(why): called when the seat is gone, with a text for the player or ''.
+   * cards: what the page knows about decks for the server, see RoomCards in main.js.
    */
-  constructor(root, online, { settings, onSettings, saveRecord, onEnd }) {
-    Object.assign(this, { online, settings, onSettings, saveRecord, onEnd })
+  constructor(root, online, { settings, onSettings, saveRecord, onEnd, cards }) {
+    Object.assign(this, { online, settings, onSettings, saveRecord, onEnd, cards })
     /** How loud everybody speaks, by seat. */
     this.levels = []
     this.banner = h('div.banner', { role: 'status', hidden: true })
@@ -47,7 +48,9 @@ export class OnlinePage {
       this.lobby = null
       this.game = new OnlineGame(this, room)
     } else if (!this.game && !this.lobby) {
-      this.lobby = new Lobby(this.online, { chat: this.chat.element, voice: this.voice.element, onLeave: () => this.leave() })
+      this.lobby = new Lobby(this.online, {
+        chat: this.chat.element, voice: this.voice.element, cards: this.cards, onLeave: () => this.leave(),
+      })
       this.place.replaceChildren(this.lobby.element)
     }
     this.voice.update(room)
