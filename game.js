@@ -40,8 +40,12 @@ export function progress(view, skip) {
 }
 
 /** The creatures of this seat that attack or block. */
-export const fighters = (view, seat) => view.battlefield.filter(c =>
-  c.now.controller === seat && view.combat.some(a => a.attacker === c.id || a.blockers.includes(c.id)))
+export const fighters = (view, seat, combat = view.combat) => view.battlefield.filter(c =>
+  c.now.controller === seat && combat.some(a => a.attacker === c.id || a.blockers.includes(c.id)))
+
+/** The questions that the player answers with a plan, see `planned` in AnyTable. */
+const fights = { declare_attackers: 'attack', declare_blockers: 'block' }
+const fighterOf = ({ choice }) => choice.attack?.attacker ?? choice.block?.blocker
 
 const find = (options, name) => options.find(o => o.choice === name)
 
@@ -100,21 +104,132 @@ export class AnyTable {
     return text.replace(/Player (\d+)/g, (all, n) => names[n - 1] ?? all).replace(/ #\d+/g, '')
   }
 
-  /** The attacks that are left to declare. Empty when the player has to say what to attack. */
+  /** Who attacks or blocks whom, as far as the player has made up their mind: see `planned`. */
+  plan = { question: null, choices: [] }
+
+  /** Which attack or which blocks the player has to declare, as a text that tells one such question from another, or null. */
+  get fightAsked() {
+    const { decision, view } = this.state
+    const kind = decision && kindOf(decision)[0]
+    return fights[kind] ? `${view.turn} ${kind} ${decision.acts_for ?? ''}` : null
+  }
+
+  /**
+   * The attacks or blocks that the player has planned, as options of this question. The engine hears of
+   * one creature after the other and never gives one back, so it hears nothing of them before `fight`.
+   */
+  get planned() {
+    const { question, choices } = this.plan
+    if (!choices.length || question !== this.fightAsked) return []
+    const offered = new Map(this.state.decision.options.map(o => [JSON.stringify(o.choice), o]))
+    return choices.map(c => offered.get(c)).filter(Boolean)
+  }
+
+  set planned(options) {
+    this.plan = { question: this.fightAsked, choices: options.map(o => JSON.stringify(o.choice)) }
+  }
+
+  /** The fights that the engine knows, together with the planned ones. */
+  get combat() {
+    const { combat } = this.state.view
+    const choices = this.planned.map(o => o.choice)
+    if (!choices.length) return combat
+    const attacks = choices.filter(c => c.attack).map(c => ({ ...c.attack, blockers: [], blocked: false }))
+    return [...combat, ...attacks].map(a => ({
+      ...a, blockers: [...a.blockers, ...choices.filter(c => c.block?.attacker === a.attacker).map(c => c.block.blocker)],
+    }))
+  }
+
+  /** Plans this attack or block, or takes it back. What the same creature was to do before is forgotten. */
+  toggleFight(option) {
+    if (!this.myTurnToChoose || this.busy) return
+    const { planned } = this
+    const others = planned.filter(o => fighterOf(o) !== fighterOf(option))
+    this.planned = planned.includes(option) ? others : [...others, option]
+    this.error = null
+    this.onChange(this)
+  }
+
+  /** The attacks that are left to plan. Empty when the player has to say what to attack. */
   get attacks() {
-    if (!this.myTurnToChoose) return []
+    if (!this.myTurnToChoose || !this.fightAsked) return []
     const all = this.state.decision.options.filter(o => o.choice.attack)
     const goals = new Set(all.map(o => JSON.stringify(o.choice.attack.defender)))
-    return goals.size === 1 ? all : []
+    const { planned } = this
+    return goals.size === 1 ? all.filter(o => !planned.includes(o)) : []
   }
 
-  /** An option for each of them, for `answerAll`. The engine ends the declaration when none is left to add. */
-  * everyAttack() {
-    while (this.attacks.length) yield this.attacks[0]
+  /** Plans to attack with everything. */
+  pickAll() {
+    if (this.busy) return
+    this.planned = [...this.planned, ...this.attacks]
+    this.error = null
+    this.onChange(this)
   }
 
-  attackWithAll() {
-    return this.answerAll(this.everyAttack())
+  /** Whether the player can begin the fight now: with what is planned, or with nobody. */
+  get canFight() {
+    return this.myTurnToChoose && this.fightAsked !== null
+      && Boolean(this.planned.length || find(this.state.decision.options, 'done'))
+  }
+
+  /** Attacks or blocks as planned. If the rules want something else, the player goes on from there. */
+  fight() {
+    if (!this.canFight || this.busy) return
+    const { battlefield } = this.state.view
+    // The engine would take this one blocker, and then insist on another one.
+    const alone = a => a.blockers.length === 1 && battlefield.find(c => c.id === a.attacker)?.now.keywords.includes('menace')
+    const attack = this.planned.some(o => o.choice.block) && this.combat.find(alone)
+    if (attack) {
+      this.error = `${this.creatures([attack.attacker])} can only be blocked by two or more creatures together`
+      return this.onChange(this)
+    }
+    return this.answerAll(this.asPlanned())
+  }
+
+  /** An option for each of them, for `answerAll`, and the one that ends the question. */
+  * asPlanned() {
+    const question = this.fightAsked
+    const verb = fights[kindOf(this.state.decision)[0]]
+    const asked = () => this.fightAsked === question
+    let steps = this.planned
+    if (verb === 'block') {
+      // An attacker that only several can block has to get them one right after the other.
+      const attackers = [...new Set(steps.map(o => o.choice.block.attacker))]
+      steps = attackers.flatMap(id => steps.filter(o => o.choice.block.attacker === id))
+    }
+    const used = []
+    const left = []
+    for (const step of steps) {
+      // The game may be late, if it runs on a server. Then the rest stays planned.
+      if (asked() && !this.myTurnToChoose) return
+      const option = asked() && this.state.decision.options.find(o => JSON.stringify(o.choice) === JSON.stringify(step.choice))
+      if (option) yield option
+      ;(option ? used : left).push(fighterOf(step))
+    }
+    if (asked()) {
+      if (!this.myTurnToChoose) return
+      const { options } = this.state.decision
+      const done = find(options, 'done')
+      // Few creatures can block twice. The player hears of it once.
+      const again = options.map(fighterOf).filter(id => used.includes(id))
+      const short = this.combat.find(a => a.blockers.length && options.every(o => o.choice.block?.attacker === a.attacker))
+      if (done && !left.length && !again.length) yield done
+      else if (left.length) this.error = `${this.creatures(left)} can't ${verb} like this together with the others`
+      else if (done) this.error = `${this.creatures(again)} can block one more attacker, if you like`
+      else if (short) this.error = `${this.creatures([short.attacker])} needs more blockers`
+      else this.error = `Somebody else has to ${verb} as well`
+    } else if (left.length) {
+      this.log.push(`${this.creatures(left)} could not ${verb} as well.`)
+    }
+    if (!asked()) this.planned = []
+  }
+
+  /** "Timber Bear and Night Child" */
+  creatures(ids) {
+    const { battlefield } = this.state.view
+    const names = [...new Set(ids.map(id => battlefield.find(c => c.id === id)?.now.name || 'The face-down creature'))]
+    return [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ')
   }
 
   /**
@@ -165,7 +280,7 @@ export class AnyTable {
     const [kind] = kindOf(decision)
     if (kind === 'priority') return find(decision.options, 'pass')
     // Once somebody attacks, "done" means the attack.
-    const attacks = fighters(view, decision.acts_for ?? seat).length
+    const attacks = fighters(view, decision.acts_for ?? seat, this.combat).length
     return kind === 'declare_attackers' && !attacks ? find(decision.options, 'done') : undefined
   }
 
