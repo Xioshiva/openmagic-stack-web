@@ -45,6 +45,5 @@ const decks = {
 export default {
   name: 'Starter set (original cards, no pictures)',
   load: () => undefined,
-  decks,
-  commander,
+  decks: { ...decks, ...commander },
 }

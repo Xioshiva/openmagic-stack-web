@@ -7,14 +7,21 @@ out: delete its file and its line in `packs/index.js`.
 export default {
   name: 'My cards',
   load: () => '[{"name": "Heath", ...}]',  // what `useCards` takes, or undefined for the starter set
-  decks: { 'Name of the deck': '24 Heath\n36 Badger' },
-  commander: { 'Name': 'Commander\n1 Old Badger\n\nDeck\n99 Heath' },  // for rooms with commander rules, or leave it out
+  decks: {                                 // or a function that gets a text with a line `== Name` before each deck
+    'Name of the deck': '24 Heath\n36 Badger',
+    'Name of a commander deck': 'Commander\n1 Old Badger\n\nDeck\n99 Heath',
+  },
+  easy: ['Name of the deck'],              // decks to show first where every card is allowed, or leave it out
+  formats: async () => [formats, pools],   // what `useFormats` takes, or leave it out for the engine's own
   pictures: {                              // leave it out to draw text cards
     printings: { Badger: 'abc' },          // which set to take the picture from
   },
   credit: 'Who the cards belong to',
 }
 ```
+
+The page offers a deck in every format that allows it, so a deck for no format is never shown. Formats with
+sets and ban lists are explained in [engine/docs/FORMATS.md](../engine/docs/FORMATS.md).
 
 Definitions are a JSON list or a text with one card per line, see
 [engine/docs/CARD_FORMAT.md](../engine/docs/CARD_FORMAT.md). A pack that replaces the starter set

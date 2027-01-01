@@ -38,8 +38,11 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - Click a graveyard, exile pile or command zone to look through it.
 - A card that can be cast in another way, or as another face, asks which one you want and
   shows what it costs. Point at a card with two sides to see the other one too.
+- **Format** sets the rules for decks, such as Commander, Standard or Modern, with their sets and ban lists. The
+  ready-made decks are those that the format allows. In **Casual**, every card is allowed.
 - **My own list** takes a deck list as other programs and websites write it, with set codes, foil marks and
-  categories. Below the field, the page says what it read. It can't load a deck from a link, because browsers
+  categories. Below the field, the page says what it read. In formats with a commander, choose there which card
+  of your list leads the deck. It can't load a deck from a link, because browsers
   let a page read other websites only if those allow it.
 - When you scry or surveil, or put several cards back into a library, drag the cards into the
   order you like, or down to the bottom or the graveyard, and confirm once. The buttons under
@@ -72,7 +75,7 @@ online-server --web path/to/openmagic-stack-web
 The page as one file works as well: choose **Play with others** and type the address of the server.
 
 - Whoever makes the room is its host and gives its code, or the link, to the others. The host chooses the
-  deck rules and the time limit, puts bots into free seats, and starts the game.
+  format and the time limit, puts bots into free seats, and starts the game.
 - Everybody chooses a deck of this page or pastes their own list, and says that they are ready.
 - If the connection is lost, the page comes back by itself, also after you load it again. Meanwhile,
   the host can let a bot play for whoever is away.
@@ -95,6 +98,8 @@ the voice channel. Then nobody has to turn on anything.
 | `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
 | `voice.js` | Measures how loud somebody speaks |
+| `decks.js` | Asks the engine about a pack: its formats, its ready-made decks, and lists that somebody pasted |
+| `deck-field.js` | Draws the choice of a deck, on the start page and in a room |
 | `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |
 | `storage.js` | What the browser remembers |
 | `start.js` | Starts the page. Replace it to add players of your own |
@@ -124,6 +129,7 @@ engine/crates/wasm/build.sh web && node test.mjs
 git commit -m "Use a newer engine" engine
 ```
 
+That brings new cards, ban lists and ready-made decks along: they are in `engine/crates/cards/data/magic`.
 A kind of question that the page does not know is shown with its text and its options.
 
 The game server has an engine of its own, which can be newer than this one.

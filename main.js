@@ -1,6 +1,7 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
-import { adviceFor, wordsFor } from './deck-import.js'
+import { DeckField } from './deck-field.js'
+import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { definitionOf, steps, Table } from './game.js'
 import { connect, joinScreen } from './lobby.js'
 import { rememberedSeat } from './online.js'
@@ -12,7 +13,6 @@ import { h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
 const settings = { stops: 'useful', stopAt: savedStops(), fullControl: false, autoPay: true, delay: 400, reasons: false }
-const OWN = 'own'
 let packId = Object.keys(packs)[0]
 let players = {}
 /** Resolves when the engine is loaded. */
@@ -41,66 +41,87 @@ const modes = now => h('nav.modes', { 'aria-label': 'How to play' }, [
 async function aloneScreen() {
   try {
     await ready
-    startScreen()
   } catch (e) {
     root.replaceChildren(h('div.start', {}, modes('alone'),
       h('p', {}, `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`)))
+    return
   }
+  await startScreen()
 }
 
-function startScreen() {
+async function startScreen() {
   const pack = packs[packId]
-  const names = Object.keys(pack.decks)
-  const formats = JSON.parse(engine.formats())
   const pick = (name, options, selected, props = {}) =>
     h('select', { name, ...props }, options.map(([value, label]) => h('option', { value, selected: value === selected }, label)))
-  const deckPicker = (label, name, index) => {
-    const told = h('p.small', { role: 'status' })
-    const list = h('textarea', {
-      name: `${name}-list`, rows: 12, spellcheck: false, 'aria-label': `${label}: card list`,
-      placeholder: 'Paste a list, as Moxfield, MTGTop8, Archidekt, Arena and others write it:\n\n24 Forest\n4 Llanowar Elves (M19) 314\n…',
-    })
-    // After a paste at once, and when the player is done with the field.
-    const look = async () => {
-      const text = list.value.trim()
-      if (list.readOnly || !text) return told.replaceChildren()
-      const words = adviceFor(text) ?? wordsFor(await readList(pack, text))
-      if (text === list.value.trim()) told.textContent = words
-    }
-    list.addEventListener('change', look)
-    list.addEventListener('paste', () => setTimeout(look))
-    const select = pick(name, [...names.map(d => [d, d]), [OWN, 'My own list']], names[index % names.length])
-    const update = () => {
-      list.readOnly = select.value !== OWN
-      if (select.value !== OWN) list.value = pack.decks[select.value]
-      told.replaceChildren()
-    }
-    select.addEventListener('change', update)
-    update()
-    return h('fieldset', {}, h('legend', {}, label), select, list, told)
+  const cards = h('label', {}, 'Cards ', pick('pack', Object.entries(packs).map(([id, p]) => [id, p.name]), packId, {
+    onchange: async e => {
+      packId = e.target.value
+      await startScreen()
+      root.querySelector('.start [name=pack]')?.focus()
+    },
+  }))
+  const top = [h('h1', {}, 'OpenMagic Stack test table'), modes('alone'),
+    h('p', {}, 'Play against bots. The rules come from the engine; this page only draws them.')]
+  const note = h('p', { role: 'status' }, 'Loading the cards…')
+  const waiting = h('div.start', {}, ...top, cards, note)
+  root.replaceChildren(waiting)
+
+  // The formats and the ready-made decks come with the cards.
+  const decksOf = new Map()
+  const load = async format => {
+    if (!decksOf.has(format)) decksOf.set(format, await readyDecks(pack, format))
   }
+  let formats, chosen
+  try {
+    formats = await withCards(pack, () => JSON.parse(engine.formats()))
+    chosen = formats.find(f => f.id === saved('format')) ?? formats.find(f => f.id === 'sixty_card')
+    await load(chosen.id)
+  } catch (e) {
+    note.textContent = `The cards did not load (${e.message}).`
+    return
+  }
+  // The player can have gone somewhere else meanwhile.
+  if (!waiting.isConnected) return
+
+  const read = text => readList(pack, text, chosen.id)
+  const mine = new DeckField({ label: 'Your deck', name: 'mine', rows: 12, read })
+  const theirs = new DeckField({ label: "The bot's deck", name: 'theirs', rows: 12, read })
+  const deckFields = [mine, theirs].map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.led, d.told))
   const opponents = h('select', { name: 'opponents' })
-  const format = pick('format', formats.map(f => [f.id, f.name]), 'sixty_card')
-  const seats = () => {
-    const most = Math.min(3, formats.find(f => f.id === format.value).max_players - 1)
+  const inWords = h('p.small', { role: 'status' })
+  const showFormat = () => {
+    inWords.textContent = `${formatInWords(chosen)}.`
+    const decks = decksOf.get(chosen.id)
+    for (const [i, field] of [mine, theirs].entries()) {
+      // A list of their own stays.
+      const own = field.decks.length && !field.known
+      field.offer(decks, own || !decks.length ? -1 : i % decks.length)
+    }
+    const { value } = opponents
+    const most = Math.min(3, chosen.max_players - 1)
     opponents.replaceChildren(...Array.from({ length: most }, (_, i) => h('option', { value: i + 1 }, `${i + 1}`)))
+    opponents.value = Math.min(value || 1, most)
   }
-  format.addEventListener('change', seats)
-  seats()
+  const format = pick('format', formats.map(f => [f.id, f.name]), chosen.id, {
+    onchange: async () => {
+      const wanted = format.value
+      await load(wanted)
+      if (format.value !== wanted) return
+      chosen = formats.find(f => f.id === wanted)
+      save('format', wanted)
+      showFormat()
+    },
+  })
+  showFormat()
 
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
-  const form = h('form.start', { onsubmit: e => e.preventDefault() },
-    h('h1', {}, 'OpenMagic Stack test table'), modes('alone'),
-    h('p', {}, 'Play against bots. The rules come from the engine; this page only draws them.'),
-    h('label.wide', {}, 'Cards ', pick('pack', Object.entries(packs).map(([id, p]) => [id, p.name]), packId, {
-      onchange: e => { packId = e.target.value; startScreen() },
-    })),
-    h('div.decks', {}, deckPicker('Your deck', 'mine', 0), deckPicker("The bot's deck", 'theirs', 1)),
+  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top,
+    h('div.rules', {}, h('div.fields', {}, cards, h('label', {}, 'Format ', format)), inWords),
+    h('div.decks', {}, deckFields),
     h('div.fields', {},
       h('label', {}, 'Your name ', h('input', { name: 'name', value: 'Player', size: 10, maxLength: 30 })),
       h('label', {}, 'Your seat ', pick('who', [['me', 'I play'], ['bot', 'a bot plays, I watch']])),
-      h('label', {}, 'Deck rules ', format),
       h('label', {}, 'Opponents ', opponents),
       h('label', {}, 'Bot ', pick('bot', [...JSON.parse(engine.bots()).map(b => [b, b]), ...Object.entries(players).map(([id, p]) => [id, p.name])])),
       h('label', {}, 'Seed ', h('input', { name: 'seed', inputMode: 'numeric', placeholder: 'random', size: 12, title: 'The same seed and decks give the same shuffles' }))),
@@ -117,29 +138,30 @@ function startScreen() {
     try {
       const seed = data.get('seed').trim() || String(crypto.getRandomValues(new Uint32Array(1))[0])
       if (!/^\d+$/.test(seed)) throw new Error('The seed must be a whole number.')
-      engine.useCards(await pack.load())
-      const format = data.get('format')
-      const deck = (key, owner) => {
-        const text = data.get(`${key}-list`)
-        const advice = adviceFor(text)
-        if (advice) throw new Error(`${owner}: ${advice}`)
-        const list = JSON.parse(engine.importDeck(text)).deck
-        const parsed = JSON.stringify(list)
-        const problems = JSON.parse(engine.checkDeck(format, parsed))
-        if (problems.length) throw new Error(`${owner}: ${problems.map(p => p.message).join('; ')}`)
-        return list
+      const format = chosen.id
+      const deck = async (field, owner) => {
+        const { list } = await field.take().catch(e => { throw new Error(`${owner}: ${e.message}`) })
+        return withCards(pack, () => {
+          const parsed = engine.parseDeck(list)
+          const problems = JSON.parse(engine.checkDeck(format, parsed))
+          if (problems.length) throw new Error(`${owner}: ${problems.map(p => p.message).join('; ')}`)
+          return JSON.parse(parsed)
+        })
       }
-      const mine = deck('mine', 'Your deck')
-      const theirs = deck('theirs', "The bot's deck")
+      const ours = await deck(mine, 'Your deck')
+      const other = await deck(theirs, "The bot's deck")
       const player = players[data.get('bot')]
       const bot = player ? JSON.parse(engine.bots())[0] : data.get('bot')
       const called = player ? 'AI' : 'Bot'
       const count = Number(data.get('opponents'))
       const me = data.get('who') === 'bot' ? { name: called, bot } : { name: data.get('name').trim() || 'Player' }
-      const others = Array.from({ length: count }, (_, i) => ({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: theirs, bot }))
-      const seats = [{ ...me, deck: mine }, ...others]
+      const others = Array.from({ length: count }, (_, i) => ({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: other, bot }))
+      const seats = [{ ...me, deck: ours }, ...others]
       for (const [i, seat] of seats.entries()) if (player && seat.bot) guests[i] = await player.join({ seat: i, deck: seat.deck })
-      play({ format, seed, seats }, await findLooks(pack, [mine, theirs]), guests)
+      const looks = await findLooks(pack, [ours, other])
+      // The player can have gone somewhere else meanwhile.
+      if (!form.isConnected) throw new Error('not here any more')
+      play({ format, seed, seats }, looks, guests)
     } catch (e) {
       for (const guest of Object.values(guests)) guest.close?.()
       form.querySelector('.problem').textContent = e.message
@@ -147,13 +169,6 @@ function startScreen() {
       start.textContent = 'Start game'
     }
   }
-}
-
-/** What a list from anywhere says, with the names of this pack's cards: see importDeck in engine/docs/FORMATS.md. */
-async function readList(pack, text) {
-  await ready
-  engine.useCards(await pack.load())
-  return JSON.parse(engine.importDeck(text))
 }
 
 /**
@@ -244,10 +259,35 @@ function togetherScreen(problem = '') {
 function takeSeat(online) {
   // The code of the room did its work, and the same link should work again later.
   if (location.hash) history.replaceState(history.state, '', '#')
-  return new OnlinePage(root, online, {
-    settings, onStops: saveStops, saveRecord, onEnd: togetherScreen,
-    readList: text => readList(online.welcome?.card_set === 'starter' ? packs.starter : packs.real ?? packs.starter, text),
-  })
+  return new OnlinePage(root, online, { settings, onStops: saveStops, saveRecord, onEnd: togetherScreen, cards: new RoomCards(online) })
+}
+
+/** The cards and formats that the server of a room has, as far as this page has them, too. */
+class RoomCards {
+  constructor(online) {
+    this.online = online
+  }
+
+  /** The best one first. Its formats count for all of them. */
+  get packs() {
+    return this.online.welcome?.card_set === 'starter' || !packs.real ? [packs.starter] : [packs.real, packs.starter]
+  }
+
+  /** The ready-made decks for a format: [{pack, name, list}]. */
+  async decks(format) {
+    await ready
+    const out = []
+    for (const pack of this.packs) {
+      for (const deck of await readyDecks(pack, format, this.packs[0])) out.push({ ...deck, pack: pack.name })
+    }
+    return out
+  }
+
+  /** What a list says, see readList in decks.js. */
+  async read(text, format) {
+    await ready
+    return readList(this.packs[0], text, format)
+  }
 }
 
 /** The room in the address of this page, or null. */
