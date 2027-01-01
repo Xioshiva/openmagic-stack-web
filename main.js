@@ -277,6 +277,7 @@ async function play(setup, pack, guest, record = null) {
   let looks
   let view
   try {
+    await withCards(packs[pack], () => {})
     for (const [i, seat] of seats.entries()) if (guest && seat.bot) guests[i] = await players[guest].join({ seat: i, deck: seat.deck })
     const shown = await withCards(packs[pack], () => {
       looks = findLooks(packs[pack])
