@@ -1,6 +1,6 @@
 // The screens around a game with others: finding a room, and the lobby where everybody gets ready.
 // Names come from strangers. h() never reads text as HTML.
-import { DeckField, deckOptions } from './deck-field.js'
+import { DeckField, deckOptions, OWN } from './deck-field.js'
 import { Online } from './online.js'
 import { sentence } from './online-table.js'
 import { save, saved, tabStorage } from './storage.js'
@@ -260,8 +260,8 @@ export class Lobby {
   }
 
   offer(decks) {
-    const last = decks.findIndex(d => d.name === saved('online-deck')?.name)
-    this.deck.offer(decks, last >= 0 || this.deck.own ? last : 0)
+    const last = saved('online-deck')?.name
+    this.deck.offer(decks, decks.some(d => d.name === last) || !this.deck.own ? last : OWN, 0)
     this.botDeck.replaceChildren(...deckOptions(decks, 'the list below'))
     // Not the same deck for everybody.
     this.botDeck.selectedIndex = Math.min(1, decks.length)

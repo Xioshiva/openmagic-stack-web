@@ -1,7 +1,7 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { CardSearch } from './card-search.js'
-import { DeckField, OWN } from './deck-field.js'
+import { DeckField } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
@@ -102,7 +102,9 @@ async function startScreen() {
   const read = text => readList(pack, text, chosen.id)
   const find = deck => new CardSearch({ pack, formats, format: chosen.id, deck }).open()
   const fields = [['Your deck', 'mine'], ["The bot's deck", 'theirs']].map(([label, name]) =>
-    new DeckField({ label, name, rows: 12, read, find, own: last[`${name}-list`], leader: last[`${name}-leader`] }))
+    new DeckField({ label, name, rows: 12, read, find, own: last[`${name}-list`], leader: last[`${name}-leader`], any: name === 'theirs' && {
+      label: 'Something different each time', text: 'One of the ready-made decks. Several opponents get different ones.',
+    } }))
   const [mine, theirs] = fields
   const deckFields = fields.map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.finder, d.led, d.told))
   const opponents = h('select', { name: 'opponents' })
@@ -110,12 +112,8 @@ async function startScreen() {
   const showFormat = () => {
     inWords.textContent = `${formatInWords(chosen)}.`
     const decks = decksOf.get(chosen.id)
-    for (const [i, field] of fields.entries()) {
-      // A list of their own stays, and so does a deck that this format has, too.
-      const name = field.decks.length ? field.known?.name ?? OWN : last[field.name]
-      const same = decks.findIndex(d => d.name === name)
-      field.offer(decks, name === OWN || !decks.length ? -1 : same >= 0 ? same : i % decks.length)
-    }
+    // A list of their own stays, and so does a deck that this format has, too.
+    for (const [i, field] of fields.entries()) field.offer(decks, field.decks.length ? field.choice : last[field.name], i)
     const { value } = opponents
     const most = Math.min(3, chosen.max_players - 1)
     opponents.replaceChildren(...Array.from({ length: most }, (_, i) => h('option', { value: i + 1 }, `${i + 1}`)))
@@ -133,9 +131,10 @@ async function startScreen() {
   })
   showFormat()
 
-  const more = h('details.more', { open: last.who === 'bot' }, h('summary', {}, 'More choices'),
+  const more = h('details.more', { open: last.who === 'bot' || Boolean(last.first) }, h('summary', {}, 'More choices'),
     h('div.fields', {},
       h('label', {}, 'Your seat ', pick('who', [['me', 'I play'], ['bot', 'A bot plays, I watch']])),
+      h('label', {}, 'Who begins ', pick('first', [['', 'by chance'], ['me', 'I do'], ['other', 'an opponent']])),
       h('label', {}, 'Shuffle number ', h('input', { name: 'seed', inputMode: 'numeric', placeholder: 'by chance', size: 12 }))),
     h('p.small', {}, 'The same number and the same decks give the same game again, for example to show somebody a mistake.'))
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
@@ -153,7 +152,7 @@ async function startScreen() {
     h('p.problem', { role: 'alert' }),
     start,
     h('p.small', {}, pack.credit ?? 'Unofficial fan project, not affiliated with Wizards of the Coast.'))
-  for (const name of ['name', 'who', 'opponents', 'bot']) {
+  for (const name of ['name', 'who', 'first', 'opponents', 'bot']) {
     const field = form.elements[name]
     if (field.options ? [...field.options].some(o => o.value === last[name]) : last[name]) field.value = last[name]
   }
@@ -163,9 +162,9 @@ async function startScreen() {
   function remember() {
     const choices = Object.fromEntries(new FormData(form))
     delete choices.seed
-    for (const { name, known } of fields) {
-      choices[name] = known?.name ?? OWN
-      if (!known) continue
+    for (const { name, known, any, choice } of fields) {
+      choices[name] = choice
+      if (!known && !any) continue
       delete choices[`${name}-list`]
       delete choices[`${name}-leader`]
     }
@@ -181,25 +180,33 @@ async function startScreen() {
       const seed = data.get('seed').trim() || byChance()
       if (!/^\d+$/.test(seed)) throw new Error('The shuffle number must be a whole number.')
       const format = chosen.id
-      const deck = async (field, owner) => {
-        const { list } = await field.take().catch(e => { throw new Error(`${owner}: ${e.message}`) })
-        return withCards(pack, () => {
-          const parsed = engine.parseDeck(list)
-          const problems = JSON.parse(engine.checkDeck(format, parsed))
-          if (problems.length) throw new Error(`${owner}: ${problems.map(p => p.message).join('; ')}`)
-          return JSON.parse(parsed)
-        })
-      }
-      const ours = await deck(mine, 'Your deck')
-      const other = await deck(theirs, "The bot's deck")
+      const check = (list, owner) => withCards(pack, () => {
+        const parsed = engine.parseDeck(list)
+        const problems = JSON.parse(engine.checkDeck(format, parsed))
+        if (problems.length) throw new Error(`${owner}: ${problems.map(p => p.message).join('; ')}`)
+        return JSON.parse(parsed)
+      })
+      const listOf = async (field, owner) => (await field.take().catch(e => { throw new Error(`${owner}: ${e.message}`) })).list
+      const ours = await check(await listOf(mine, 'Your deck'), 'Your deck')
       const player = players[data.get('bot')]
       const bot = player ? JSON.parse(engine.bots())[0] : data.get('bot')
       const called = player ? 'AI' : 'Bot'
       const count = Number(data.get('opponents'))
       const me = data.get('who') === 'bot' ? { name: called, bot } : { name: data.get('name').trim() || 'Player' }
-      const others = Array.from({ length: count }, (_, i) => ({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: other, bot }))
-      const seats = [{ ...me, deck: ours }, ...others]
-      await play({ format, seed, seats }, packId, player && data.get('bot'))
+      const { any, decks } = theirs
+      const other = any ? null : await listOf(theirs, "The bot's deck")
+      const from = decks.filter(d => d !== mine.known)
+      const first = { me: 0, other: 1 + Number(BigInt(seed) % BigInt(count)) }[data.get('first')]
+      /** A game with this shuffle number, which chooses the decks by chance, too. */
+      const deal = async seed => {
+        const lists = any ? someOf(from, count, seed).map(d => d.list) : Array(count).fill(other)
+        const others = []
+        for (const [i, list] of lists.entries()) {
+          others.push({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: await check(list, "The bot's deck"), bot })
+        }
+        return { format, seed, seats: [{ ...me, deck: ours }, ...others], ...(first !== undefined && { first }) }
+      }
+      await play(await deal(seed), packId, player && data.get('bot'), null, null, any && deal)
     } catch (e) {
       form.querySelector('.problem').textContent = e.message
       start.disabled = false
@@ -209,6 +216,19 @@ async function startScreen() {
 }
 
 const byChance = () => String(crypto.getRandomValues(new Uint32Array(1))[0])
+
+/** So many of these, different ones as long as there are enough. `seed` decides, as a text with digits. */
+function someOf(all, count, seed) {
+  let left = BigInt(seed)
+  let rest = []
+  return Array.from({ length: count }, () => {
+    if (!rest.length) rest = [...all]
+    const size = BigInt(rest.length)
+    const [one] = rest.splice(Number(left % size), 1)
+    left /= size
+    return one
+  })
+}
 
 /** The words in a text that the engine can explain. None before it is loaded, as in a game on a server. */
 function explain(text) {
@@ -326,8 +346,9 @@ function keptGame() {
  * Starts a game, or goes on with `record`, which has a setup of its own.
  * guest: the id of the player from outside the engine who plays instead of the bots, if any.
  * lessons: for a game that explains itself, what the player has read already, see guide.js.
+ * deal(seed): gives the setup of another game like this one, if it should not have the same decks.
  */
-async function play(setup, pack, guest, record = null, lessons = null) {
+async function play(setup, pack, guest, record = null, lessons = null, deal = null) {
   const { seats, seed } = setup
   const guests = {}
   const before = root.firstElementChild
@@ -384,8 +405,10 @@ async function play(setup, pack, guest, record = null, lessons = null) {
     async onAgain() {
       end()
       try {
-        const next = { format: setup.format, seats }
-        await play({ ...next, seed: guide ? goodStart(engine, next) : byChance() }, pack, guest, null, guide && [...guide.seen])
+        const first = setup.first ?? setup.config?.first_player ?? undefined
+        const next = { format: setup.format, seats, ...(first !== undefined && { first }) }
+        const again = deal ? await deal(byChance()) : { ...next, seed: guide ? goodStart(engine, next) : byChance() }
+        await play(again, pack, guest, null, guide && [...guide.seen], deal)
       } catch (e) {
         await startScreen()
         const problem = root.querySelector('form > .problem')

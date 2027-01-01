@@ -5,18 +5,23 @@ import { ask, h } from './view.js'
 
 /** The value of the menu entry for a list of one's own. */
 export const OWN = 'own'
+/** The value of the menu entry for a ready-made deck that comes by chance. */
+export const ANY = 'any'
 /** More than any real deck, and less than a game server takes in one message. */
 const LONGEST_LIST = 20_000
 
-/** Menu entries for decks, by position, with a heading for each pack if there are several. `last`: entries after them. */
-export function deckOptions(decks, last) {
+/**
+ * Menu entries for decks, by position, with a heading for each pack if there are several. `last` is the text of an
+ * entry for a list of one's own, and `any` of one for a deck by chance, if there is one.
+ */
+export function deckOptions(decks, last, any) {
   const packs = [...new Set(decks.map(d => d.pack))]
   const entries = pack => decks.flatMap((d, i) => (d.pack === pack ? [h('option', { value: i }, d.name)] : []))
   return [...packs.length > 1 ? packs.map(pack => {
     const group = h('optgroup', { label: pack })
     group.append(...entries(pack))
     return group
-  }) : entries(packs[0]), h('option', { value: OWN }, last)]
+  }) : entries(packs[0]), any && decks.length ? h('option', { value: ANY }, any) : null, h('option', { value: OWN }, last)].filter(Boolean)
 }
 
 /** Its parts are elements to put on a page: `select`, `list`, `led` (the choice of a commander), `told`, and `finder`, a button. */
@@ -27,9 +32,10 @@ export class DeckField {
    * read(text): what a list says, see readList in decks.js. If it fails, the list goes on as it is written.
    * find(field): opens a search for cards to put into the deck.
    * onChange(): called when the player changes something.
+   * any: {label, text} of a menu entry for a deck by chance. Whoever asks for the deck chooses it then, see `any`.
    */
-  constructor({ label, name, rows, own, leader, read, find, onChange = () => {} }) {
-    Object.assign(this, { label, name, own, read, onChange, wanted: leader })
+  constructor({ label, name, rows, own, leader, read, find, onChange = () => {}, any = null }) {
+    Object.assign(this, { label, name, own, read, onChange, wanted: leader, chance: any })
     this.decks = []
     this.select = h('select', { name, 'aria-label': label, onchange: () => { this.show(); onChange() } })
     this.list = h('textarea', {
@@ -50,31 +56,45 @@ export class DeckField {
     return this.decks[this.select.value]
   }
 
-  /** Lets the player choose from these decks: [{name, list, pack}]. `chosen` is a position, or -1 for their own list. */
-  offer(decks, chosen) {
+  /** Whether the deck comes by chance. */
+  get any() {
+    return this.select.value === ANY
+  }
+
+  /** What is chosen, as a text to remember: the name of a deck, or ANY or OWN. */
+  get choice() {
+    return this.any ? ANY : this.known?.name ?? OWN
+  }
+
+  /** Lets the player choose from these decks: [{name, list, pack}]. `choice`: see there. Without that deck, the one at `or` is chosen. */
+  offer(decks, choice, or) {
     this.decks = decks
-    this.select.replaceChildren(...deckOptions(decks, 'My own list'))
-    this.select.value = decks[chosen] ? chosen : OWN
+    this.select.replaceChildren(...deckOptions(decks, 'My own list', this.chance?.label))
+    const same = decks.findIndex(d => d.name === choice)
+    const kept = choice === OWN || (choice === ANY && this.chance) ? choice : same >= 0 ? same : or % decks.length
+    this.select.value = decks.length ? kept : OWN
     this.show()
   }
 
   show() {
-    const { known } = this
+    const { known, any } = this
     this.list.readOnly = Boolean(known)
-    this.list.value = known?.list ?? this.own ?? this.list.value
-    this.told.replaceChildren()
+    this.list.hidden = any
+    this.finder.hidden = any
+    if (!any) this.list.value = known?.list ?? this.own ?? this.list.value
+    this.told.textContent = any ? this.chance.text : ''
     this.led.hidden = true
-    if (!known) this.look()
+    if (!known && !any) this.look()
   }
 
   /** Reads the player's own list and says what is in it. Returns that, or null. */
   async look() {
     const text = this.list.value
-    if (this.known) return null
+    if (this.known || this.any) return null
     const advice = adviceFor(text)
     const found = advice || !text.trim() ? null : await this.read(text).catch(() => null)
     // The player can have gone on meanwhile.
-    if (this.known || text !== this.list.value) return found
+    if (this.known || this.any || text !== this.list.value) return found
     this.found = found
     const ways = found?.ways ?? []
     this.leader.replaceChildren(...ways.map(({ name }) => h('option', { value: name }, name)))

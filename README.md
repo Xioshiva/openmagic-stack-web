@@ -29,6 +29,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 
 - **Play a first game with help** on the start page is for people who don't know the game yet. It explains every
   step when it comes up.
+- **Something different each time** among the bot's decks gives every opponent another one of the ready-made decks
+  in each game. **Who begins** under More choices is up to chance, unless you want it otherwise.
 - Cards with a yellow border can be used now. Click one, or drag it from your hand
   to the table. If there is more than one way to use it, a menu opens. A right click
   always shows the menu.

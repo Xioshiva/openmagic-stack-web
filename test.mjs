@@ -317,6 +317,25 @@ for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}
   is(after([1, 2, 3], ['p1', -1]), [0, 2, 4])
 }
 
+// Who begins, if that is not left to chance. The record of such a game goes on like any other.
+await withCards(packs.real, async () => {
+  const deck = { main: [['Forest', 60]] }
+  const seats = [{ name: 'Ann', deck }, { name: 'Bot 1', deck, bot: 'rules' }, { name: 'Bot 2', deck, bot: 'rules' }]
+  const begins = ({ log }) => log.find(l => l.endsWith(' goes first'))
+  for (const seed of ['1', '18446744073709551615']) {
+    for (const first of [0, 1, 2]) {
+      const setup = { format: 'sixty_card', seed, seats, first }
+      const table = new Table(engine, setup, { ...defaults, delay: 0 }, () => {})
+      assert.equal(begins(table), `${seats[first].name} goes first`)
+      await table.run()
+      await table.choose(table.state.decision.options[0])
+      const again = new Table(engine, {}, { ...defaults, delay: 0 }, () => {}, {}, table.game.record())
+      assert.deepEqual(again.state.view, table.state.view)
+      assert.equal(again.setup.config.first_player, first)
+    }
+  }
+})
+
 // Cards that the player is no longer asked for in the turns of others, and answers for good.
 await withCards(packs.real, async () => {
   const deck = { main: [['Plains', 20], ['Swamp', 4], ["Soul's Attendant", 18], ['Viscera Seer', 18]] }
