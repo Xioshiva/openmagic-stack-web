@@ -151,7 +151,12 @@ export class View {
     this.mouse = false
     this.dragged = false
     this.redrawArrows = () => this.drawArrows()
-    this.onResize = () => { if (this.table) this.fit(); this.drawArrows() }
+    this.onResize = () => {
+      if (!this.table) return
+      this.fit()
+      this.drawArrows()
+      this.scrollLog(this.log.scrollTop)
+    }
     addEventListener('resize', this.onResize)
     addEventListener('scroll', this.redrawArrows)
     this.onKey = e => {
@@ -510,11 +515,16 @@ export class View {
     const active = this.turn !== view.turn && row.querySelector('.active')
     if (active) row.scrollLeft += active.getBoundingClientRect().left - row.getBoundingClientRect().left
     this.turn = view.turn
-    this.log.scrollTop = this.logFollows ? this.log.scrollHeight : logTop
-    this.logTop = this.log.scrollTop
+    this.scrollLog(logTop)
     this.fit()
     this.drawArrows()
     this.onDraw?.()
+  }
+
+  /** To the end, or back to `top` if the player scrolled up. */
+  scrollLog(top) {
+    this.log.scrollTop = this.logFollows ? this.log.scrollHeight : top
+    this.logTop = this.log.scrollTop
   }
 
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
