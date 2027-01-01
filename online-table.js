@@ -48,7 +48,8 @@ export class OnlineTable extends AnyTable {
     /** The state that we have answered, and whether the server takes long with it. */
     this.answered = null
     this.late = false
-    this.attacking = false
+    /** Whether several answers are on their way, see `answerAll`. */
+    this.busy = false
     // Only games on this computer have these.
     this.guests = {}
     this.thinking = null
@@ -93,7 +94,8 @@ export class OnlineTable extends AnyTable {
   }
 
   changed() {
-    if (this.state && !this.closed && !this.attacking) this.onChange(this)
+    // Between several answers, there is nothing to see but that the server takes long.
+    if (this.state && !this.closed && (!this.busy || this.late)) this.onChange(this)
   }
 
   /** What is new in the game. Every update is the whole state, so only the newest one gets drawn. */
@@ -162,17 +164,17 @@ export class OnlineTable extends AnyTable {
     await this.answer('choose', { option: option.index })
   }
 
-  /** The engine takes one attacker after the other, and ends the declaration when none is left to add. */
-  async attackWithAll() {
-    if (this.attacking || !this.attacks.length) return
-    this.skip = null
-    this.attacking = true
-    while (this.attacks.length) {
+  /** Gives one answer after the other. Each of `options` is looked up when the game has gone on. */
+  async answerAll(options) {
+    if (this.busy) return
+    this.busy = true
+    for (const option of options) {
+      if (this.endsSkip(option)) this.skip = null
       const next = new Promise(done => { this.onState = done })
-      if (!await this.answer('choose', { option: this.attacks[0].index })) break
+      if (!await this.answer('choose', { option: option.index })) break
       await Promise.race([next, wait(PATIENCE)])
     }
-    this.attacking = false
+    this.busy = false
     this.changed()
   }
 

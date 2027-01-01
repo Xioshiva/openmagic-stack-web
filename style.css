@@ -243,6 +243,22 @@ aside { position: relative; border-left: 2px solid #1b1c20; background: var(--pa
 .window header button { border: 0; padding: 2px 8px; }
 .window .cards { --card-h: 168px; --card-w: calc(var(--card-h) * .7176); overflow: auto; padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; }
 .same { display: grid; justify-items: center; gap: 4px; }
+/* Cards to put in order: what stays on top, and below it what goes away. */
+.window.order { --card-h: clamp(84px, min(19.5vh, 38vw), 168px); --card-w: calc(var(--card-h) * .7176); min-width: min(420px, 100%); max-height: 88vh; user-select: none; }
+.zone { padding: 8px 12px 0; overflow: auto; }
+.zone p { color: var(--soft); font-size: .87rem; }
+.zone strong { color: var(--text); }
+.window.order .cards { --card-h: inherit; --card-w: inherit; min-height: calc(var(--card-h) + 48px); padding: 6px 0; justify-content: center; overflow: visible; }
+.zone .cards:empty::after { content: 'Drag cards here'; align-self: center; color: var(--soft); font-size: .87rem; }
+.zone + .zone { border-top: 1px solid var(--line); background: #0002; }
+.slot { display: grid; gap: 4px; }
+.slot .card { cursor: grab; touch-action: none; -webkit-touch-callout: none; }
+.slot.held { opacity: .35; }
+.moves { display: flex; gap: 2px; justify-content: space-between; }
+.moves button { padding: 2px 6px; font-size: 12px; }
+.moves button:nth-child(2):not(:last-child) { flex: 1; }
+.order footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 12px; border-top: 1px solid var(--line); }
+.ghost { --card-w: calc(var(--card-h) * .7176); position: fixed; z-index: 9; pointer-events: none; filter: drop-shadow(0 8px 14px #000a); }
 .window.alone { position: fixed; z-index: 4; inset: 12vh auto auto 50%; translate: -50%; width: min(560px, calc(100vw - 16px)); }
 .window textarea { margin: 10px; width: auto; }
 .arrows { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }

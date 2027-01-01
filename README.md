@@ -38,6 +38,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - Click a graveyard, exile pile or command zone to look through it.
 - A card that can be cast in another way, or as another face, asks which one you want and
   shows what it costs. Point at a card with two sides to see the other one too.
+- When you scry or surveil, or put several cards back into a library, drag the cards into the
+  order you like, or down to the bottom or the graveyard, and confirm once. The buttons under
+  the cards do the same, and so do the arrow keys.
 - Point at a card to read it. Space presses the main button.
 - The rules give you a chance to act at every step. Under Options, **Ask me** sets how often the
   page stops for that. "At useful moments" stops in your main phases, in combat, at

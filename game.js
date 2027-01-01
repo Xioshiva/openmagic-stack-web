@@ -108,6 +108,56 @@ export class AnyTable {
     return goals.size === 1 ? all : []
   }
 
+  /** An option for each of them, for `answerAll`. The engine ends the declaration when none is left to add. */
+  * everyAttack() {
+    while (this.attacks.length) yield this.attacks[0]
+  }
+
+  attackWithAll() {
+    return this.answerAll(this.everyAttack())
+  }
+
+  /**
+   * The cards that the player puts into a library in the order they like, from the top down, or null:
+   * {cards, away}. `away` says where else they may go, after a scry or a surveil: "bottom" or "graveyard".
+   */
+  get toOrder() {
+    if (!this.myTurnToChoose) return null
+    const { decision, view } = this.state
+    const [kind] = kindOf(decision)
+    const cards = decision.options.map(o => o.choice.object).filter(id => id !== undefined)
+    if (kind === 'order_top') return { cards, away: null }
+    const away = { to_bottom: 'bottom', to_graveyard: 'graveyard' }[kind]
+    // After a mulligan, the same question is about cards in the hand.
+    const shown = id => view.looking_at.some(c => c.id === id && c.zone === 'library')
+    return away && cards.every(shown) ? { cards, away } : null
+  }
+
+  /**
+   * The engine asks for one card at a time. First for those that go away, the lowest one last,
+   * and then for the others, the highest one last. It does not ask about the last one that is left.
+   */
+  * inOrder(top, away) {
+    const [first] = kindOf(this.state.decision)
+    const answers = [
+      ...away.map(id => [first, id]),
+      ...(first !== 'order_top' && top.length ? [[first]] : []),
+      ...top.slice(1).reverse().map(id => ['order_top', id]),
+    ]
+    for (const [kind, id] of answers) {
+      const { decision } = this.state
+      const option = this.myTurnToChoose && kindOf(decision)[0] === kind
+        && decision.options.find(o => (id === undefined ? o.choice === 'done' : o.choice.object === id))
+      if (!option) return
+      yield option
+    }
+  }
+
+  /** Answers `toOrder` with the ids of all these cards: what stays on top, from the top down, and what goes away. */
+  putBack(top, away = []) {
+    return this.answerAll(this.inOrder(top, away))
+  }
+
   /** The answer to the question on the table that goes on without doing anything, if skipping can start here. */
   get skipOption() {
     if (!this.myTurnToChoose || this.settings.fullControl) return undefined
@@ -197,11 +247,11 @@ export class Table extends AnyTable {
     return this.run()
   }
 
-  /** The engine ends the declaration when no attacker is left to add. */
-  attackWithAll() {
-    if (this.attacks.length) this.skip = null
-    while (this.attacks.length) {
-      this.ask({ type: 'choose', revision: this.state.revision, option: this.attacks[0].index })
+  /** Gives one answer after the other. Each of `options` is looked up when the one before is given. */
+  answerAll(options) {
+    for (const option of options) {
+      if (this.endsSkip(option)) this.skip = null
+      this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
       if (this.error) break
     }
     return this.run()
