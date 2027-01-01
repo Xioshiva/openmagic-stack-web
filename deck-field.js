@@ -91,7 +91,8 @@ export class DeckField {
     const { found } = this
     const way = this.ledWay(found)
     // The notes can say which commander was taken, and that was the first one.
-    this.told.textContent = wordsFor(!way || way === found.ways[0] ? found : { ...found, deck: way.deck, notes: [] })
+    const notes = !way || way === found.ways[0] ? found.notes : []
+    this.told.textContent = wordsFor({ ...found, deck: way?.deck ?? found.deck, notes })
   }
 
   /** The deck to play with: {name, list}. The list is plain, with the names that the engine knows, if it could read it. */
