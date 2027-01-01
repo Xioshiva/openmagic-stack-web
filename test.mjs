@@ -6,7 +6,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
-import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
+import { autoChoice, choiceOf, defaults, fighters, kindOf, objectOf, placeOf, shift, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -61,6 +61,35 @@ async function planFight(table, step) {
   if (plan.length > known.length) fought[kind === 'declare_attackers' ? 'attack' : 'block']++
 }
 
+const sum = numbers => [...numbers].reduce((a, b) => a + b, 0)
+/** How often damage was shared out as most do, and in another way. */
+const shared = { usual: 0, changed: 0 }
+
+/** Shares out damage, sometimes after moving it about. Then it is dealt like that. */
+async function shareDamage(table, step) {
+  const asked = table.toShare
+  const { from, total, to, usual } = asked
+  // The engine puts first what most would do.
+  assert.equal(usual.get(placeOf(kindOf(table.state.decision)[1].to)), table.state.decision.options[0].choice.number)
+  let shares = usual
+  for (let i = 0; i < step % 7; i++) {
+    shares = shift(asked, shares, to[(step + i) % to.length], (step + i) % 3 ? 1 : -1) ?? shares
+    assert.equal(sum(shares.values()), total)
+    assert([...shares.values()].every(n => n >= 0))
+  }
+  const dealt = new Map(to.map(place => [place, 0]))
+  const hear = table.hear
+  table.hear = (events, ...more) => {
+    for (const { event: e } of events) if (e.type === 'damage' && e.combat && e.source === from) dealt.set(placeOf(e.to), e.amount)
+    return hear.call(table, events, ...more)
+  }
+  // Only until this damage is dealt: the next question can be about another creature.
+  for (let first = true; first || (table.toShare && !sum(dealt.values())); first = false) await table.share(first ? shares : table.toShare.usual)
+  delete table.hear
+  if (sum(dealt.values())) assert.deepEqual(dealt, new Map(to.map(place => [place, shares.get(place)])))
+  shared[shares === usual ? 'usual' : 'changed']++
+}
+
 /** Notes what the player was told, and that they hear of what they lose in the turns of others. */
 function listener() {
   let last = null
@@ -97,7 +126,8 @@ async function playGame(setup, settings) {
       const { price } = table.state.view.casting.find(c => c.object === object && c.way === way)
       seen.add(price)
     }
-    if (table.state.can_take_back && step % 5 === 0) await table.takeBack()
+    if (table.toShare) await shareDamage(table, step)
+    else if (table.state.can_take_back && step % 5 === 0) await table.takeBack()
     else if (table.fightAsked && step % 4) {
       await planFight(table, step)
       table.error = null
@@ -108,6 +138,10 @@ async function playGame(setup, settings) {
     asked++
   }
   assert(table.log.some(l => l.includes('Ann')) && !table.log.some(l => /Player \d/.test(l)))
+  const { title, why, players } = table.ending
+  assert.match(title, /^(You win!|You are out of the game|Nobody wins|Bot( \d)? wins)$/)
+  assert.match(why, /^(.+ in turn \d+\. ?)+(The others play on\.)?$/)
+  assert.equal(players.filter(p => !p.lost).length, table.state.view.result ? 1 : players.length - table.outs.size)
 }
 
 // Node does not fetch files, so a pack that lies next to the page is read here.
@@ -260,6 +294,103 @@ for (const seed of [1, 2, 3, 4]) {
 }
 for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}{G}, pay 1 life']) assert(seen.has(thing), thing)
 
+// Damage for several creatures, or for the player behind them.
+{
+  const fighter = (name, power, toughness, ...keywords) => creature(name, power, toughness, { cost: '{G}', keywords: ['haste', ...keywords] })
+  engine.useCards(JSON.stringify([cards[0], fighter('Big Boar', 6, 6, 'trample'), fighter('Small Bear', 2, 2), fighter('Old Snake', 3, 1, 'trample', 'deathtouch'), fighter('Strong Wolf', 4, 3)]))
+  const deck = { main: [['Forest', 24], ['Big Boar', 8], ['Small Bear', 16], ['Old Snake', 6], ['Strong Wolf', 6]] }
+  for (let seed = 1; seed <= 60; seed++) {
+    await playGame({ format: 'open', seed, seats: [{ name: 'Ann', deck }, { name: 'Bot', deck, bot: seed % 2 ? 'random' : 'rules' }] }, { stops: 'useful', autoPay: true })
+  }
+  assert(shared.usual > 5 && shared.changed > 5, json(shared))
+
+  const ways = { to: ['p1', 7, 8], need: new Map([[7, 2], [8, 3]]) }
+  const after = (shares, ...moves) => moves.reduce((s, [place, by]) => s && shift(ways, s, place, by), new Map(shares.map((n, i) => [ways.to[i], n])))
+  const is = (moved, shares) => assert.deepEqual(moved && [...moved.values()], shares)
+  is(after([1, 2, 3], [7, 1]), [0, 3, 3])
+  is(after([1, 2, 3], ['p1', 1]), null)
+  is(after([1, 2, 3], [7, -1]), null)
+  is(after([0, 3, 3], [7, -1]), [1, 2, 3])
+  is(after([0, 3, 3], [8, 1], [8, 1]), [0, 1, 5])
+  is(after([0, 1, 5], ['p1', 1]), null)
+  is(after([0, 1, 5], [8, -1]), [0, 2, 4])
+  is(after([1, 2, 3], ['p1', -1]), [0, 2, 4])
+}
+
+// Who begins, if that is not left to chance. The record of such a game goes on like any other.
+await withCards(packs.real, async () => {
+  const deck = { main: [['Forest', 60]] }
+  const seats = [{ name: 'Ann', deck }, { name: 'Bot 1', deck, bot: 'rules' }, { name: 'Bot 2', deck, bot: 'rules' }]
+  const begins = ({ log }) => log.find(l => l.endsWith(' goes first'))
+  for (const seed of ['1', '18446744073709551615']) {
+    for (const first of [0, 1, 2]) {
+      const setup = { format: 'sixty_card', seed, seats, first }
+      const table = new Table(engine, setup, { ...defaults, delay: 0 }, () => {})
+      assert.equal(begins(table), `${seats[first].name} goes first`)
+      await table.run()
+      await table.choose(table.state.decision.options[0])
+      const again = new Table(engine, {}, { ...defaults, delay: 0 }, () => {}, {}, table.game.record())
+      assert.deepEqual(again.state.view, table.state.view)
+      assert.equal(again.setup.config.first_player, first)
+    }
+  }
+})
+
+// Cards that the player is no longer asked for in the turns of others, and answers for good.
+await withCards(packs.real, async () => {
+  const deck = { main: [['Plains', 20], ['Swamp', 4], ["Soul's Attendant", 18], ['Viscera Seer', 18]] }
+  const seats = [{ name: 'Ann', deck }, { name: 'Bot', deck: { main: [['Mountain', 24], ['Lightning Bolt', 18], ['Goblin Piker', 18]] }, bot: 'rules' }]
+  const counts = { hushed: 0, always: 0, aimed: 0 }
+  for (let seed = 1; seed <= 12; seed++) {
+    const table = new Table(engine, { format: 'open', seed, seats }, { ...defaults, delay: 0, hits: false, autoPay: 'always' }, () => {})
+    await table.run()
+    for (let step = 0; !table.ending && step < 400; step++) {
+      const { decision, view } = table.state
+      const [kind, info] = kindOf(decision)
+      const theirs = view.active !== 0
+      const pass = decision.options.find(o => o.choice === 'pass')
+      if (kind === 'priority' && theirs && table.quiet.size) {
+        // Something else can be used, or something aims at the player.
+        const other = decision.options.some(o => !['pass', 'tap_for_mana'].includes(choiceOf(o)[0]) && view.battlefield.find(c => c.id === objectOf(o))?.now.name !== 'Viscera Seer')
+        assert(other || view.stack.length, 'asked for a card that the player does not want to be asked for')
+        if (!other) counts.aimed++
+      }
+      if (table.hushed.length) {
+        assert.deepEqual(table.hushed, ['Viscera Seer'])
+        assert(theirs && !table.quiet.size)
+        const { revision } = table.state
+        await table.hush()
+        assert(table.state.revision > revision && !table.error)
+        assert.match(table.log.join(), /no longer asked for Viscera Seer in the turns of others/)
+        assert.equal(table.unasked[0], 'Viscera Seer')
+        counts.hushed++
+      } else if (kind === 'may') {
+        const key = table.effectAsked
+        assert.equal(table.decidedBefore, table.decided.has(key))
+        assert(!table.always.has(key) || table.settings.fullControl)
+        const yes = decision.options.find(o => o.choice === 'yes')
+        if (!table.decidedBefore) {
+          await table.choose(yes)
+          continue
+        }
+        const { life } = view.players[0]
+        await table.decideFrom(yes)
+        assert(table.ending || table.state.view.players[0].life !== life || table.state.view.turn !== view.turn)
+        assert.match(table.unasked.at(-1), /^Soul's Attendant: always yes$/)
+        counts.always++
+      } else {
+        const play = theirs ? null : decision.options.find(o => o.choice.play_land) ?? decision.options.find(o => o.choice.cast)
+        await table.choose(play ?? pass ?? decision.options.find(o => o.choice === 'done') ?? decision.options[0])
+      }
+      assert.equal(table.error, null)
+    }
+    if (table.ending) continue
+    table.askAgain()
+    assert.deepEqual([table.unasked, table.quietOption], [[], undefined])
+  }
+  assert(Object.values(counts).every(n => n > 2), json(counts))
+})
+
 // What the others did since the player's last turn, and what it took from the player.
 {
   const news = new News(0)
@@ -292,6 +423,39 @@ for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}
   const sounds = [[first, 'hit'], [second, 'lost', 1], [second, 'attack', 3], [second, 'turn', 2], [[turn(0)], 'turn'], [[turn(1)], null], [[said(null, 'land_played', {})], 'card'],
     [[said('', 'game_over', { result: { won: 0 } })], 'won'], [[said('', 'game_over', { result: 'draw' })], 'lost']]
   for (const [events, sound, seat = 0] of sounds) assert.equal(soundOf(events, seat), sound)
+}
+
+// How a game ended, for somebody who gives up, and for somebody who watches.
+{
+  const deck = JSON.parse(engine.parseDeck('60 Forest'))
+  const start = async (...bots) => {
+    const table = new Table(engine, { format: 'open', seed: 3, seats: [{ name: 'Ann', deck }, ...bots.map(name => ({ name, deck, bot: 'rules' }))] }, { delay: 0, stops: 'useful', autoPay: true }, () => {})
+    await table.run()
+    return table
+  }
+  const two = await start('Ben')
+  assert.equal(two.ending, null)
+  await two.concede()
+  assert.deepEqual(two.ending, {
+    title: 'Ben wins', why: 'You gave up before the first turn.', over: true,
+    players: [{ seat: 0, name: 'Ann', life: 20, lost: true, words: 'gave up before the first turn' }, { seat: 1, name: 'Ben', life: 20, lost: false, words: 'won' }],
+  })
+  assert(two.log.includes('Ann gave up'))
+  assert.equal(new Guide().lesson(two).title, 'You gave up this game')
+
+  const four = await start('Ben', 'Cat')
+  const going = four.concede()
+  assert.deepEqual([four.ending.title, four.ending.over, four.ending.why], ['You are out of the game', false, 'You gave up before the first turn. The others play on.'])
+  await going
+  assert.match(four.ending.title, /^(Ben|Cat) wins$/)
+  assert.match(four.ending.why, /^(Ben|Cat) had to draw a card from an empty library in turn \d+\.$/)
+  // Somebody in this seat who only watches is not "you".
+  four.bots[0] = true
+  assert.equal(four.ending.players[0].words, 'gave up before the first turn')
+  const { state } = four
+  four.state = { ...state, view: { ...state.view, result: 'draw', players: state.view.players.map(p => ({ ...p, lost: false })) } }
+  assert.equal(four.ending.title, 'Nobody wins')
+  assert.match(four.ending.why, /^It was over in turn/)
 }
 
 // What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.

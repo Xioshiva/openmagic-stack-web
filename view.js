@@ -2,7 +2,7 @@
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
-import { choiceOf, fighters, kindOf, steps } from './game.js'
+import { choiceOf, fighters, kindOf, objectOf, placeOf, shift, steps } from './game.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
 import { play, soundOf } from './sounds.js'
@@ -122,23 +122,14 @@ const phases = [
 ]
 const counterColors = { '+1/+1': 'green', '-1/-1': 'red', charge: 'blue', loyalty: 'gold' }
 
-/** Id of the card an option is about, if any. */
-function objectOf(option) {
-  const [kind, v] = choiceOf(option)
-  switch (kind) {
-    case 'play_land': case 'cast': case 'object': return v
-    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': case 'door': return v.object
-    case 'attack': return v.attacker
-    case 'block': return v.blocker
-    case 'target': return v.object
-  }
-}
 const playerOf = option => {
   const [kind, v] = choiceOf(option)
   return kind === 'player' ? v : kind === 'target' ? v.player : undefined
 }
 /** The size of a phone, or of a window like that, as in style.css. */
 const SMALL = '(max-width: 820px), (max-height: 480px)'
+
+const tooFull = el => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1
 /** How long a finger stays on a card to read it, in milliseconds. */
 const HOLD = 400
 /** From this many options on, the player searches in a list. */
@@ -152,17 +143,19 @@ export class View {
    * onSettings is called after the player changed a setting, and onDraw after the page was drawn.
    * onFold is called after the player folded the panel with the log away, or opened it again.
    * next: what the button after a game says, which calls onLeave.
+   * onAgain, if there is one, starts another game with the same decks.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text. `explain` gives the
    * words in a text that need an explanation: [{name, text}].
    * guide: tells a new player what to do, see guide.js.
    */
-  constructor(root, { onLeave, onSave, onSettings, onDraw, onFold, next = 'New game', looks, guide }) {
+  constructor(root, { onLeave, onAgain, onSave, onSettings, onDraw, onFold, next = 'Choose other decks', looks, guide }) {
     this.root = root
     this.guide = guide
     this.looks = looks
     this.onLeave = onLeave
+    this.onAgain = onAgain
     this.onSave = onSave
     this.onSettings = onSettings
     this.onDraw = onDraw
@@ -174,15 +167,21 @@ export class View {
     this.menu = null
     this.open = null
     this.optionsOpen = false
+    /** What the player has read about the end: "out" of the game, or the game is "over". */
+    this.endRead = null
     /** Cards that the player puts in order, see `readOrder`, and the one that they drag. */
     this.order = null
     this.held = null
+    /** Damage that the player shares out, see `readShares`. */
+    this.shares = null
     /** On a small screen: whether a card shows large, whether the stops and the panel are open, and whose cards show. */
     this.reading = false
     this.stopsOpen = false
     this.panelOpen = false
     this.inFront = null
     this.lives = []
+    /** How large the cards of each player are, see `fitLarge`. */
+    this.sizes = new Map()
     this.mouse = false
     this.dragged = false
     this.redrawArrows = () => this.drawArrows()
@@ -205,7 +204,8 @@ export class View {
       }
       // Whoever plays with the mouse means the main button, also after clicking a card.
       const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
-      if (e.key !== ' ' || e.target.closest?.(busy)) return
+      // Nor does the key that goes on all the time start another game.
+      if (e.key !== ' ' || e.target.closest?.(busy) || this.table?.ending) return
       e.preventDefault()
       this.root.querySelector('.prompt .main, .window .main')?.click()
     }
@@ -289,7 +289,8 @@ export class View {
     this.byPlayer = new Map()
     this.plain = []
     this.ordering = this.readOrder()
-    if (!table.myTurnToChoose || this.ordering) return
+    this.sharing = this.readShares()
+    if (!table.myTurnToChoose || this.ordering || this.sharing) return
     const add = (map, key, option) => map.set(key, [...(map.get(key) ?? []), option])
     const [kind] = kindOf(this.state.decision)
     for (const option of this.state.decision.options) {
@@ -312,6 +313,18 @@ export class View {
     const key = `${this.state.revision} ${asked.cards}`
     if (this.order?.key !== key) this.order = { key, cards: asked.cards, place: asked.away, bottom: asked.bottom, top: asked.cards, away: [] }
     return true
+  }
+
+  /**
+   * The same for damage: `shares` has {now, change}, where `now` is the damage for each place, and `change` whether the
+   * player wants to change what most would do. Returns what `toShare` says.
+   */
+  readShares() {
+    const asked = this.table.toShare
+    if (!asked) return null
+    const key = this.state.revision
+    if (this.shares?.key !== key) this.shares = { key, now: asked.usual, change: false }
+    return asked
   }
 
   /** What the engine says about a way to cast a card: {side, by, price...}. */
@@ -478,7 +491,12 @@ export class View {
         const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
         return `Click your creatures to ${verb}.${more}`
       }
-      case 'assign_damage': return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
+      case 'assign_damage': if (this.sharing) {
+        const { from, total } = this.sharing
+        const all = [...this.shares.now].filter(([, n]) => n).map(([place, n]) => `${n} to ${this.placeName(place)}`)
+        return `${name(from)} deals ${total} damage: ${[all.slice(0, -1).join(', '), all.at(-1)].filter(Boolean).join(' and ')}.`
+      }
+      return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
       case 'order_triggers': return 'Which ability goes on the stack next? The last one resolves first.'
       case 'discard': return 'Choose a card to discard.'
       case 'sacrifice': return 'Choose a permanent to sacrifice.'
@@ -565,6 +583,12 @@ export class View {
   }
   targetName(t) {
     return t.player !== undefined ? this.state.names[t.player] : this.nameOf(t.object)
+  }
+
+  /** place: as in the shares of `toShare`. */
+  placeName(place) {
+    const { names } = this.state
+    return names[[...names.keys()].find(seat => placeOf({ player: seat }) === place)] ?? this.nameOf(place)
   }
 
   definition(cardId) {
@@ -731,25 +755,8 @@ export class View {
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
   fit() {
     const { small } = this
-    // There, the rows of a field lie next to each other as long as they have room.
-    const [least, edges] = small ? [34, 10] : [50, 24]
-    const fields = [...this.root.querySelectorAll('.field')].filter(f => f.clientHeight).map(field => {
-      const rows = small ? 1 : Math.max(2, field.querySelectorAll('.row').length)
-      const size = Math.min(190, Math.max(least + 6, (field.clientHeight - edges - (small ? 6 : 10) * rows) / rows))
-      return { field, size, fits: least, high: size }
-    })
-    const show = size => { for (const f of fields) f.field.style.setProperty('--card-h', `${Math.floor(f[size])}px`) }
-    // Tries the middle between what fits and what does not. All fields at once, because the
-    // browser lays out the whole page before it tells a size.
-    while (fields.some(f => f.high - f.fits > 5)) {
-      show('size')
-      const full = fields.map(({ field }) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1)
-      fields.forEach((f, i) => {
-        f[full[i] ? 'high' : 'fits'] = f.size
-        f.size = (f.fits + f.high) / 2
-      })
-    }
-    show('fits')
+    if (small) this.fitSmall()
+    else this.fitLarge()
     for (const zone of this.root.querySelectorAll('.hand, .stack')) {
       const cards = [...zone.children]
       if (cards.length < 2) continue
@@ -758,6 +765,93 @@ export class View {
       // A finger needs some room on each card. A hand that gets too long for it scrolls.
       const step = Math.max(small ? 30 : 0, Math.min(each + 6, room / (cards.length - 1)))
       for (const c of cards.slice(1)) c.style.marginLeft = `${step - each}px`
+    }
+  }
+
+  /** The fields of cards that show. */
+  get fields() {
+    return [...this.root.querySelectorAll('.field')].filter(f => f.clientHeight)
+  }
+
+  /** On a small screen, the rows of a field lie next to each other as long as they have room. */
+  fitSmall() {
+    const fields = this.fields.map(field => {
+      const size = Math.min(190, Math.max(40, field.clientHeight - 16))
+      return { field, size, fits: 34, high: size }
+    })
+    const show = size => { for (const f of fields) f.field.style.setProperty('--front-h', `${Math.floor(f[size])}px`) }
+    // Tries the middle between what fits and what does not. All fields at once, because the
+    // browser lays out the whole page before it tells a size.
+    while (fields.some(f => f.high - f.fits > 5)) {
+      show('size')
+      const full = fields.map(({ field }) => tooFull(field))
+      fields.forEach((f, i) => {
+        f[full[i] ? 'high' : 'fits'] = f.size
+        f.size = (f.fits + f.high) / 2
+      })
+    }
+    show('fits')
+  }
+
+  /**
+   * On a large screen, few cards lie next to each other and are large, and many lie in rows. So that they
+   * don't jump about, they never grow before the next turn, and there is room to tap all of them and for
+   * questions that take more lines than others.
+   */
+  fitLarge() {
+    const { turn } = this.state.view
+    const lay = (field, rows, size) => {
+      field.dataset.rows = rows
+      field.style.setProperty('--front-h', `${Math.floor(size)}px`)
+    }
+    const all = this.fields.map(field => {
+      const seat = field.dataset.seat
+      const { clientHeight, clientWidth } = field
+      const shape = `${clientWidth} ${innerHeight}`
+      const last = this.sizes.get(seat)
+      const old = last?.shape === shape ? last : { high: 0, low: Infinity }
+      const high = Math.max(old.high, clientHeight)
+      const low = Math.min(old.low, clientHeight)
+      return { field, seat, old, shape, high, low, room: Math.min(clientHeight, Math.max(low, high * 0.85)) }
+    })
+    for (const { field, room, old } of all) {
+      // The narrow fields of several opponents have no room to spare. Cards get smaller there once they are tapped.
+      field.classList.toggle('measured', field.clientWidth > 2 * field.clientHeight)
+      field.style.maxHeight = `${room}px`
+      if (old.size) lay(field, old.rows, old.size)
+    }
+    // First all questions, then all changes, because the browser lays out the whole page for each question after a change.
+    const fits = all.map(({ field, old }) => old.turn === turn && !tooFull(field))
+    for (const { seat, old, high, low } of all) Object.assign(old, { high, low })
+    const fields = all.filter((_, i) => !fits[i]).map(f => {
+      const most = Math.min(innerHeight * 0.3, f.room - 28)
+      // The size with two rows, the one in front and the smaller one behind it. The others are a good step away from it, or cards would change their size all the time.
+      const two = Math.min(most, (f.room - 46) / 1.75)
+      const sizes = []
+      for (let size = two; size <= most; size *= 1.16) sizes.unshift(size)
+      for (let size = two / 1.16; size > 50; size /= 1.16) sizes.push(size)
+      return { ...f, sizes: [...sizes, 50], best: null }
+    })
+    for (const rows of ['stacked', 'pair', 'side']) {
+      for (const f of fields) Object.assign(f, { from: 0, to: f.sizes.length - 1 })
+      for (let open; (open = fields.filter(f => f.from < f.to)).length;) {
+        for (const f of open) lay(f.field, rows, f.sizes[f.middle = (f.from + f.to) >> 1])
+        const full = open.map(f => tooFull(f.field))
+        open.forEach((f, i) => { f[full[i] ? 'from' : 'to'] = f.middle + (full[i] ? 1 : 0) })
+      }
+      for (const f of fields) {
+        const size = f.sizes[f.from]
+        // The rows stay as they are unless something else makes the cards larger.
+        if (!f.best || size > f.best.size || (size === f.best.size && rows === f.old.rows)) f.best = { rows, size }
+      }
+    }
+    for (const { field, seat, shape, high, low, best } of fields) {
+      lay(field, best.rows, best.size)
+      this.sizes.set(seat, { turn, shape, high, low, ...best })
+    }
+    for (const { field } of all) {
+      field.classList.remove('measured')
+      field.style.maxHeight = ''
     }
   }
 
@@ -864,12 +958,10 @@ export class View {
     const creatures = here.filter(c => c.now.types.includes('creature'))
     const rest = here.filter(c => !c.now.types.includes('creature') && !isLandOnly(c))
     const row = (name, cards) => (cards.length ? h(`div.row.${name}`, {}, cards) : null)
-    const rows = [
-      row('creatures', this.piles(creatures, 4)),
-      row('rest', this.piles(rest, 4)),
-      row('lands', this.piles(here.filter(isLandOnly), 2)),
-    ]
-    return h('div.field', {}, seat === view.viewer ? rows : rows.reverse())
+    // Everybody's creatures lie in the middle of the table.
+    const towards = rows => (seat === view.viewer ? rows : rows.reverse()).filter(Boolean)
+    const behind = towards([row('rest', this.piles(rest, 4)), row('lands', this.piles(here.filter(isLandOnly), 2))])
+    return h('div.field', { 'data-seat': seat }, towards([row('creatures', this.piles(creatures, 4)), behind.length ? h('div.behind', {}, behind) : null]))
   }
 
   /** Puts equal cards on piles of up to ten, from `least` cards on. */
@@ -1080,6 +1172,7 @@ export class View {
     // On a small screen the stops only show when the player wants to change them.
     const open = !this.small || this.stopsOpen
     const change = () => { this.stopsOpen = !open; this.draw(table) }
+    const next = canGo && view.active === view.viewer ? 'End turn' : label('Next turn')
     return h(`nav.phases${plays ? '.stops' : ''}${open ? '' : '.shut'}`, { 'aria-label': 'Steps of the turn' },
       plays ? h('div.head', { title: this.say('Stops: click next to a step, and the game always waits for you there') },
         this.small ? h('button.step', { 'aria-expanded': open, 'data-key': 'stops', onclick: change }, 'Stops') : h('span', {}, 'Stops'),
@@ -1096,7 +1189,7 @@ export class View {
           // Nobody gets to act in the untap step.
           plays && step !== 'untap' ? ['mine', 'theirs'].map(whose => this.stopMark(whose, name, [step, other].filter(Boolean))) : null)
       }),
-      h('div', {}, h('button.step.next', { title: label('Next turn'), 'aria-label': label('Next turn'), disabled: !canGo, onclick: () => table.skipTo() }, icon('next'))))
+      h('div', {}, h('button.step.next', { title: next, 'aria-label': next, disabled: !canGo, onclick: () => table.skipTo() }, icon('next'))))
   }
 
   /** Marks these steps, which share a place on the bar, as a stop in the player's own turns or in others'. */
@@ -1187,11 +1280,8 @@ export class View {
     const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
     const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.watching ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
     const text = message => h('p', { role: 'status' }, turn, symbols(this.say(message)))
-    if (view.result) {
-      const won = view.result.won
-      const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.watching ? 'You win!' : `${names[won]} wins.`
-      return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, this.next)))
-    }
+    const { ending } = table
+    if (ending?.over) return h('div.prompt.over', {}, text(`${ending.title.replace(/!$/, '')}${/!$/.test(ending.title) ? '!' : '.'}`), h('div.buttons', {}, this.nextButtons()))
     if (table.hit) return h('div.prompt.asking.hit', {}, text(table.hit), h('div.buttons', {}, h('button.main', { onclick: () => table.goOn(), 'data-key': 'go on' }, 'Go on')))
     const { settings } = table
     const full = settings.fullControl ? '.full' : ''
@@ -1202,18 +1292,50 @@ export class View {
     }, h('i'), 'Full control')
     if (!table.myTurnToChoose) {
       const waits = view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`
-      return h(`div.prompt${full}`, {}, control, text(table.note ?? waits))
+      return h(`div.prompt${full}`, {}, ending ? null : control, text(table.note ?? waits), ending && !table.online ? h('div.buttons', {}, this.nextButtons(false)) : null)
     }
 
     const [kind] = kindOf(this.state.decision)
-    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice))
-    const buttons = table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
+    // Of several amounts of damage, the first one is what most would do.
+    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice)) ?? (kind === 'assign_damage' ? this.plain[0] : null)
+    const buttons = this.sharing ? this.shareButtons() : table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
       h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
-      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, 'Skip to next turn'))
+      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, view.active === view.viewer ? 'End turn' : 'Skip to next turn'))
+    }
+    const { hushed, decidedBefore } = table
+    if (hushed.length) {
+      buttons.push(h('button.quiet', { onclick: () => table.hush(), 'data-key': 'hush',
+        title: `In the turns of others, the game no longer stops for ${listed(hushed)}, unless something aims at you. Options has a button to change that` },
+      `Don't ask for ${hushed.length > 2 ? `these ${hushed.length} cards` : listed(hushed)}`))
+    }
+    if (decidedBefore) {
+      for (const o of this.plain) {
+        buttons.push(h('button.quiet', { onclick: () => table.decideFrom(o), title: 'The same answer whenever this question comes again. Options has a button to change that' }, `Always ${o.choice}`))
+      }
     }
     if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
     return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
+  }
+
+  /** What the player can do after a game. `first`: whether one of them stands out. */
+  nextButtons(first = true) {
+    const again = this.onAgain && h('button', { onclick: this.onAgain, 'data-key': 'again' }, 'Play again')
+    const all = [again, h('button', { onclick: this.onLeave, 'data-key': 'leave' }, this.next)].filter(Boolean)
+    for (const [i, b] of all.entries()) b.className = first && !i ? 'main' : 'quiet'
+    return all
+  }
+
+  /** How the game ended, for everybody at the table. */
+  endWindow({ title, why, players, over }) {
+    const close = () => { this.endRead = over ? 'over' : 'out'; this.draw(this.table) }
+    const look = h('button.quiet', { onclick: close, 'data-key': 'look' }, over ? 'Look at the table' : 'Keep watching')
+    return h('section.window.end', { 'aria-label': title },
+      h('header', {}, h('h2', {}, over ? 'The game is over' : 'The game goes on'), h('button.quiet', { onclick: close, 'aria-label': 'Close' }, '✕')),
+      h('p.result', {}, title), h('p', {}, why),
+      h('ul', {}, players.map(({ seat, name, life, lost, words }) => h(`li${lost ? '.lost' : ''}`, {},
+        h(`strong.p${seat}`, {}, name), h('span', {}, `${life} life`), h('span', {}, words)))),
+      h('div.buttons', {}, over || !this.table.online ? this.nextButtons() : null, look))
   }
 
   /** Nobody fights before the player presses the first one of these. */
@@ -1227,6 +1349,27 @@ export class View {
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
       table.attacks.length > 1 ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Pick the others' : 'Pick all') : null,
     ]
+  }
+
+  /** Damage is shared out the way that most would do it, until the player wants something else. */
+  shareButtons() {
+    const { sharing, shares } = this
+    const deal = h('button.main', { onclick: () => this.table.share(shares.now), 'data-key': 'deal' }, 'Deal damage')
+    if (!shares.change) return [deal, h('button.quiet', { onclick: () => { shares.change = true; this.draw(this.table) }, 'data-key': 'deal' }, 'Change')]
+    const step = (place, by) => {
+      const moved = shift(sharing, shares.now, place, by)
+      const words = `${by > 0 ? 'More' : 'Less'} for ${this.placeName(place)}`
+      const change = () => {
+        shares.now = moved
+        this.draw(this.table)
+        // The last step in one direction switches its button off.
+        if (document.activeElement === document.body) this.root.querySelector(`[data-key="share ${place} ${-by}"]`).focus()
+      }
+      return h('button', { 'aria-label': words, title: words, disabled: !moved, 'data-key': `share ${place} ${by}`, onclick: change }, by > 0 ? '+' : '−')
+    }
+    return [deal, ...sharing.to.map(place => h('span.share', { role: 'group', 'aria-label': this.placeName(place) },
+      step(place, -1), h('b', {}, shares.now.get(place)), step(place, 1),
+      h('span', {}, this.placeName(place), sharing.need.has(place) ? h('small', {}, `destroyed by ${sharing.need.get(place)}`) : null)))]
   }
 
   /** For long lists, such as every card name: type a part and press Enter. */
@@ -1287,6 +1430,8 @@ export class View {
       if (cards.length) found.push(box(`${label === 'Command' ? 'Command zone' : label} of ${names[seat]}`, [...cards].reverse().map(c => this.card(c)), close))
       else this.open = null
     }
+    const { ending } = this.table
+    if (ending && this.endRead !== 'over' && (ending.over || !this.endRead)) found.unshift(this.endWindow(ending))
     return found.length ? h('div.windows', {}, found) : null
   }
 
@@ -1484,13 +1629,22 @@ export class View {
         // A server does not wait for one player, so this is for games on this computer.
         online ? null : check('hits', 'Stop when something hits me'),
         check('autoPay', 'Pay mana for me'),
+        this.table.unasked.length ? h('button.quiet', { onclick: () => { this.table.askAgain(); this.draw(this.table) }, title: `Now it is not about: ${this.table.unasked.join('; ')}` }, 'Ask me about everything again') : null,
         check('sounds', 'Sounds'),
         check('explain', 'Explain the words on cards'),
         Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
-      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.table.concede() }, 'Concede'))
+      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.concede() }, 'Concede'))
+  }
+
+  async concede() {
+    const others = this.state.view.players.filter(p => !p.lost).length > 2
+    if (this.small) this.setPanel(false)
+    const sure = await ask('Concede this game?', `You lose it, and there is no way back.${others ? ' The others play on without you.' : ''}`, [['Concede', true]])
+    // The game goes on behind the question, and can be over by now.
+    if (sure && !this.table.ending) this.table.concede()
   }
 
   /** Arrows from blockers to attackers, and from spells and attackers to what they aim at. */

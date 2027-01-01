@@ -29,6 +29,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 
 - **Play a first game with help** on the start page is for people who don't know the game yet. It explains every
   step when it comes up.
+- **Something different each time** among the bot's decks gives every opponent another one of the ready-made decks
+  in each game. **Who begins** under More choices is up to chance, unless you want it otherwise.
 - Cards with a yellow border can be used now. Click one, or drag it from your hand
   to the table. If there is more than one way to use it, a menu opens. A right click
   always shows the menu.
@@ -51,6 +53,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Find cards** looks through all cards by words, colours, type, cost and format, and puts them into the deck.
   In formats with a commander it can show only those that fit yours. It looks at the texts of the engine, which
   say "draw 2" where a printed card says "draw two cards"; it understands common words of both.
+- Damage for several creatures, or for the player behind them, comes shared out the way most players would do
+  it. **Deal damage** takes that, and **Change** moves it about, as far as the rules allow.
 - When you scry or surveil, or put several cards back into a library, drag the cards into the
   order you like, or down to the bottom or the graveyard, and confirm once. The buttons under
   the cards do the same, and so do the arrow keys.
@@ -63,6 +67,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
   the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping,
   and when you act, attack or block there, the skipping ends.
   The browser remembers your stops and the other options for the next game.
+- **Don't ask for** a card, in the turns of others, ends the stops for its abilities, until something aims at
+  you. When an optional effect asks again, **Always yes** and **Always no** answer it for the rest of the game.
+  **Ask me about everything again** under Options takes all of that back.
 - You end your turn yourself, with **End turn** or the arrow. If you would rather have the page go on when
   there is nothing left to use, turn off **Wait for “End turn” in my turns** under Options.
 - When others take life, creatures or cards from you and you could not answer, the game stops and says what it was,
@@ -84,6 +91,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - The browser keeps your game against bots after each choice. When you open the page again, the start screen
   offers to **Go on**. It also remembers what you chose there. A game can only go on with the version of the
   rules that it began with.
+- **Concede** asks first. After a game, the page says who won, why, and how everybody else ended. **Play again** starts
+  another game with the same decks.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 

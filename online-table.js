@@ -117,7 +117,14 @@ export class OnlineTable extends AnyTable {
     }
     this.learning = false
     this.onState?.()
-    this.changed()
+    if (!this.goOnQuietly()) this.changed()
+  }
+
+  /** The server doesn't know what the player doesn't want to be asked again, so this answers it. */
+  goOnQuietly() {
+    const option = this.busy || !this.myTurnToChoose ? undefined : this.quietOption
+    if (option) this.answer('choose', { option: option.index })
+    return Boolean(option)
   }
 
   /** Tells the server what it may answer. That counts from the next question on. */
@@ -140,12 +147,6 @@ export class OnlineTable extends AnyTable {
 
   renewStops() {
     if (this.sentStops.mine.length !== this.stopAt.mine.length) this.sendSettings()
-  }
-
-  endSkip(option) {
-    if (!this.endsSkip(option)) return
-    this.skip = null
-    this.renewStops()
   }
 
   /** After the player changed the settings. */
@@ -183,7 +184,7 @@ export class OnlineTable extends AnyTable {
   async choose(option) {
     // A click can come from a page that was drawn before the newest question.
     if (!this.myTurnToChoose || !this.state.decision.options.includes(option)) return
-    this.endSkip(option)
+    if (this.heed(option)) this.renewStops()
     await this.answer('choose', { option: option.index })
   }
 
@@ -192,13 +193,13 @@ export class OnlineTable extends AnyTable {
     if (this.busy) return
     this.busy = true
     for (const option of options) {
-      this.endSkip(option)
+      if (this.heed(option)) this.renewStops()
       const next = new Promise(done => { this.onState = done })
       if (!await this.answer('choose', { option: option.index })) break
       await Promise.race([next, wait(PATIENCE)])
     }
     this.busy = false
-    this.changed()
+    if (!this.goOnQuietly()) this.changed()
   }
 
   async takeBack() {

@@ -1,6 +1,6 @@
 // Runs one game through the engine's JSON messages (engine/docs/SESSION.md).
 // Nothing here knows about the page, so another interface can reuse it.
-import { aimsAt, attackersOf, listed, losses, News } from './news.js'
+import { aimsAt, attackersOf, listed, losses, News, whyOut } from './news.js'
 
 /** "priority" or {"pay_mana": {...}} both become [name, details]. */
 export function kindOf(decision) {
@@ -12,6 +12,18 @@ export function kindOf(decision) {
 export function choiceOf(option) {
   const c = option.choice
   return typeof c === 'string' ? [c, null] : Object.entries(c)[0]
+}
+
+/** Id of the card an option is about, if any. */
+export function objectOf(option) {
+  const [kind, v] = choiceOf(option)
+  switch (kind) {
+    case 'play_land': case 'cast': case 'object': return v
+    case 'activate': case 'tap_for_mana': case 'help': case 'cast_as': case 'play_land_as': case 'special': case 'door': return v.object
+    case 'attack': return v.attacker
+    case 'block': return v.blocker
+    case 'target': return v.object
+  }
 }
 
 /** What a new player starts with: see autoChoice. The last two are for the page. */
@@ -119,6 +131,27 @@ export function autoChoice(state, settings, skip) {
   return useful.includes(view.step) ? undefined : pass
 }
 
+/** A player or a permanent, as a key for the shares of `toShare`. */
+export const placeOf = ({ player, object }) => (player === undefined ? object : `p${player}`)
+
+/**
+ * Moves one damage to this place (by: 1) or away from it (by: -1). The other side of that is whoever can spare it
+ * best, or needs it most. Returns the new shares, or null if the rules don't allow them.
+ */
+export function shift({ to, need, over }, shares, place, by) {
+  const others = to.filter(p => p !== place)
+  const spare = p => (need.has(p) ? shares.get(p) - need.get(p) : Infinity)
+  const order = others.toSorted((a, b) => (spare(a) === spare(b) ? 0 : spare(b) - spare(a)))
+  const [from, where] = by > 0
+    ? [order.find(p => shares.get(p)), place]
+    : [place, others.find(p => spare(p) < 0) ?? others.find(p => !need.has(p)) ?? order.at(-1)]
+  if (!from || !where || !shares.get(from)) return null
+  const moved = new Map(shares).set(from, shares.get(from) - 1).set(where, shares.get(where) + 1)
+  // Nothing gets past the creatures in the way before each of them has what destroys it.
+  const past = over || to.some(p => !need.has(p) && moved.get(p))
+  return past && [...need].some(([p, n]) => moved.get(p) < n) ? null : moved
+}
+
 /** What the view can ask a table, whether the game runs on this computer or on a server. */
 export class AnyTable {
   withNames(text, names = this.state.names) {
@@ -128,6 +161,10 @@ export class AnyTable {
   /** What happened since the player's last turn, and what the page has not shown yet: [{text, event}]. */
   news = null
   fresh = []
+
+  /** Who is out of the game, by seat: {reason, turn}, with the engine's word for the reason. */
+  outs = new Map()
+  turnNow = 0
 
   /** Something that hit the player, in a sentence. The game waits until they have read it, see `goOn`. */
   hit = null
@@ -140,9 +177,96 @@ export class AnyTable {
     this.news ??= new News(seat)
     this.news.add(events)
     this.fresh.push(...events)
-    const lines = events.filter(e => e.text).map(e => this.withNames(e.text, names))
+    for (const { event: e } of events) {
+      if (e.type === 'turn_began') this.turnNow = e.turn
+      if (e.type === 'player_lost') this.outs.set(e.player, { reason: e.reason, turn: this.turnNow })
+    }
+    const words = ({ text, event: e }) => (e.type === 'player_lost' ? `Player ${e.player + 1} ${whyOut(e.reason)}` : text)
+    const lines = events.map(words).filter(Boolean).map(line => this.withNames(line, names))
     this.log.push(...lines)
     return lines.length > 0
+  }
+
+  /**
+   * What the player doesn't want to be asked again in this game: for the abilities of their permanents with these names
+   * in the turns of others, and about optional effects, by `effectAsked`: {answer, about}.
+   */
+  quiet = new Set()
+  always = new Map()
+
+  /** Optional effects that the player has decided on, by `effectAsked`. */
+  decided = new Set()
+
+  /** Whose optional effect the player decides on, as a text that is the same every time, or null. */
+  get effectAsked() {
+    const { decision } = this.state
+    const [kind, { source, triggered, cost, effects, then }] = decision ? kindOf(decision) : ['', {}]
+    if (!triggered || decision.acts_for !== undefined || !['may', 'may_pay'].includes(kind)) return null
+    return JSON.stringify([this.state.view.battlefield.find(c => c.id === source)?.now.name, cost, effects ?? then])
+  }
+
+  /** Whether the player has decided on the same effect before, so that it may always get that answer. */
+  get decidedBefore() {
+    return this.myTurnToChoose && this.decided.has(this.effectAsked)
+  }
+
+  /** The question on the table without the permanents that have these names. */
+  without(names) {
+    const { decision, view, seat } = this.state
+    const mine = view.active === seat || decision.acts_for !== undefined
+    const top = view.stack.at(-1)
+    // What aims at the player is worth a question, whatever they can do about it.
+    if (!names.size || mine || kindOf(decision)[0] !== 'priority' || (top && top.controller !== seat && aimsAt(top, view, seat))) return this.state
+    const quiet = new Set(view.battlefield.filter(c => names.has(c.now.name)).map(c => c.id))
+    return { ...this.state, decision: { ...decision, options: decision.options.filter(o => !quiet.has(objectOf(o))) } }
+  }
+
+  /** The answer to the question on the table that the player has given for good, or undefined. */
+  get quietOption() {
+    const { decision } = this.state
+    if (!decision || this.settings.fullControl) return undefined
+    const always = this.always.get(this.effectAsked)
+    if (always) return find(decision.options, always.answer)
+    const state = this.without(this.quiet)
+    return state === this.state ? undefined : autoChoice(state, this.settings, this.skip)
+  }
+
+  /** The permanents that are the only reason for this question, by name. */
+  get hushed() {
+    if (!this.myTurnToChoose || this.settings.fullControl) return []
+    const { view, decision } = this.state
+    const used = new Set(decision.options.filter(o => !o.choice.tap_for_mana).map(objectOf))
+    const names = new Set(view.battlefield.filter(c => used.has(c.id) && c.now.name).map(c => c.now.name))
+    const state = this.without(new Set([...this.quiet, ...names]))
+    return state !== this.state && autoChoice(state, this.settings, this.skip) ? [...names].filter(n => !this.quiet.has(n)) : []
+  }
+
+  /** No more questions because of `hushed`, and none now. */
+  hush() {
+    const names = this.hushed
+    if (!names.length) return undefined
+    for (const name of names) this.quiet.add(name)
+    this.log.push(`You are no longer asked for ${listed(names)} in the turns of others.`)
+    return this.choose(this.quietOption)
+  }
+
+  /** Answers the question about an optional effect, now and whenever it comes again. */
+  decideFrom(option) {
+    const key = this.effectAsked
+    const { source } = kindOf(this.state.decision)[1]
+    const about = this.nameIn(this.state.view, source, 'an ability')
+    this.always.set(key, { answer: option.choice, about: `${about}: always ${option.choice}` })
+    return this.choose(option)
+  }
+
+  /** What the player is not asked about, in words. */
+  get unasked() {
+    return [...this.quiet, ...[...this.always.values()].map(a => a.about)]
+  }
+
+  askAgain() {
+    this.quiet.clear()
+    this.always.clear()
   }
 
   /** Who attacks or blocks whom, as far as the player has made up their mind: see `planned`. */
@@ -265,8 +389,35 @@ export class AnyTable {
     if (!asked()) this.planned = []
   }
 
-  nameIn({ battlefield }, id) {
-    return battlefield.find(c => c.id === id)?.now.name || 'The face-down creature'
+  /**
+   * How the game ended for the player, or null as long as they are in it: {title, why, players, over}.
+   * `players` has {seat, name, life, lost, words} for each of them, and without `over`, the others play on.
+   */
+  get ending() {
+    const { view, names, seat } = this.state
+    const { result, players, turn } = view
+    const you = this.watching ? null : seat
+    if (!result && (you === null || !players[seat].lost)) return null
+    const who = i => (i === you ? 'You' : names[i])
+    const why = i => {
+      if (!players[i].lost) return ''
+      const { reason, turn: then = turn } = this.outs.get(i) ?? {}
+      return `${whyOut(reason)} ${then ? `in turn ${then}` : 'before the first turn'}`
+    }
+    const won = result?.won
+    const last = players.map((_, i) => i).filter(i => players[i].lost && this.outs.get(i)?.turn === this.turnNow)
+    const reasons = (won === undefined && result ? last : result ? last.filter(i => i !== won) : [seat]).map(i => `${who(i)} ${why(i)}.`)
+    if (result && !reasons.length) reasons.push(`It was over in turn ${turn}, because a card said so or it would have gone on for ever.`)
+    return {
+      title: !result ? 'You are out of the game' : won === undefined ? 'Nobody wins' : won === you ? 'You win!' : `${names[won]} wins`,
+      why: [...reasons, ...(result ? [] : ['The others play on.'])].join(' '),
+      players: players.map((p, i) => ({ seat: i, name: names[i], life: p.life, lost: p.lost, words: i === won ? 'won' : why(i) })),
+      over: Boolean(result),
+    }
+  }
+
+  nameIn({ battlefield }, id, nobody = 'The face-down creature') {
+    return battlefield.find(c => c.id === id)?.now.name || nobody
   }
 
   /** "Timber Bear and Night Child" */
@@ -317,6 +468,59 @@ export class AnyTable {
     return this.answerAll(this.inOrder(top, away))
   }
 
+  /**
+   * The combat damage that the player shares out, or null: {from, total, to, need, usual, over}. `to` are the places that
+   * can get some (see placeOf), `need` says how much destroys each creature, and `usual` has the shares that most
+   * players want, by place. With `over`, some has gone past the creatures already.
+   */
+  get toShare() {
+    if (!this.myTurnToChoose) return null
+    const { decision, view } = this.state
+    const [kind, { attacker: from, to: next, remaining: total }] = kindOf(decision)
+    if (kind !== 'assign_damage') return null
+    const numbers = decision.options.map(o => o.choice.number)
+    const card = id => view.battlefield.find(c => c.id === id)
+    const attack = view.combat.find(a => a.attacker === from)
+    // A creature that blocks several attackers shares out its damage among them.
+    const fought = attack ? attack.blockers : view.combat.filter(a => a.blockers.includes(from)).map(a => a.attacker)
+    const past = Boolean(attack) && placeOf(next) === placeOf(attack.defender)
+    const creatures = past ? fought : fought.slice(fought.indexOf(next.object))
+    // Some cards change who can be hit. The player gets the plain question then.
+    if (!card(from) || !fought.length || (past ? numbers.length !== numbers[0] + 1 : !creatures.includes(next.object) || (total > 1 && !numbers[0] && numbers[1] === total))) return null
+    const deadly = card(from).now.keywords.includes('deathtouch')
+    const lethal = ({ now, damage }) => Math.min(Math.max(0, now.toughness - damage), deadly ? 1 : Infinity)
+    const need = new Map(creatures.map(id => [id, lethal(card(id))]))
+    const usual = new Map(past ? [[placeOf(next), numbers[0]]] : [])
+    let left = total - (past ? numbers[0] : 0)
+    if (past && left !== [...need.values()].reduce((a, b) => a + b, 0)) return null
+    for (const [i, id] of creatures.entries()) {
+      const n = i === creatures.length - 1 ? left : i || past ? Math.min(left, need.get(id)) : numbers[0]
+      usual.set(id, n)
+      left -= n
+    }
+    return { from, total, to: [...usual.keys()], need, usual, over: !past && Math.min(...numbers) > 0 }
+  }
+
+  /** The engine asks for one place after the other, and not about the last one. */
+  * inShares(from, shares) {
+    const open = new Map(shares)
+    for (;;) {
+      const { decision } = this.state
+      const [kind, info] = this.myTurnToChoose ? kindOf(decision) : []
+      if (kind !== 'assign_damage' || info.attacker !== from) return
+      const place = placeOf(info.to)
+      const option = decision.options.find(o => o.choice.number === open.get(place))
+      if (!option) return
+      open.delete(place)
+      yield option
+    }
+  }
+
+  /** Answers `toShare` with the damage for each place. */
+  share(shares) {
+    return this.answerAll(this.inShares(this.toShare.from, shares))
+  }
+
   /** The answer to the question on the table that goes on without doing anything, if skipping can start here. */
   get skipOption() {
     if (!this.myTurnToChoose || this.settings.fullControl) return undefined
@@ -335,6 +539,14 @@ export class AnyTable {
     const acts = priority ? option.choice !== 'pass' : ['attack', 'block'].includes(choiceOf(option)[0])
     return acts || progress(view, this.skip) === 'there'
   }
+
+  /** Every answer of the player comes by here, before the engine hears of it. Returns whether it ends the skipping. */
+  heed(option) {
+    if (this.effectAsked) this.decided.add(this.effectAsked)
+    if (!this.endsSkip(option)) return false
+    this.skip = null
+    return true
+  }
 }
 
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -342,10 +554,21 @@ const wait = ms => new Promise(done => setTimeout(done, ms))
 /** A guest that takes longer than this for one decision is passed over, in milliseconds. */
 const patience = 300_000
 
+/** The engine lets chance decide who begins. The record of a game without any moves can say it, too. */
+function newGame(engine, { first, ...setup }) {
+  const game = new engine.GameSession(JSON.stringify(setup))
+  if (first === undefined) return game
+  const record = JSON.parse(game.record())
+  game.free()
+  record.setup.config.first_player = first
+  return engine.GameSession.fromRecord(JSON.stringify({ ...record, actions: [], summary: null }))
+}
+
 export class Table extends AnyTable {
   /**
    * engine: the module from engine/crates/wasm/build.sh, already initialised.
-   * setup: {format, seed, seats}, as in engine/docs/SESSION.md. We look from seat 0.
+   * setup: {format, seed, seats}, as in engine/docs/SESSION.md, and `first`, the seat that begins, if it is not left
+   * to chance. We look from seat 0.
    * settings: see autoChoice, and `delay`, the pause after each visible event.
    * onChange: called with this table after every change.
    * guests: players from outside the engine, by seat, such as {1: guest}. Their seats
@@ -359,7 +582,7 @@ export class Table extends AnyTable {
   constructor(engine, setup, settings, onChange, guests = {}, record = null) {
     super()
     try {
-      this.game = record ? engine.GameSession.fromRecord(record) : new engine.GameSession(JSON.stringify(setup))
+      this.game = record ? engine.GameSession.fromRecord(record) : newGame(engine, setup)
     } catch (e) {
       throw Object.assign(e, { refused: Boolean(record) })
     }
@@ -442,7 +665,7 @@ export class Table extends AnyTable {
 
   choose(option) {
     if (!this.myTurnToChoose) return
-    if (this.endsSkip(option)) this.skip = null
+    this.heed(option)
     this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
     return this.run()
   }
@@ -450,7 +673,7 @@ export class Table extends AnyTable {
   /** Gives one answer after the other. Each of `options` is looked up when the one before is given. */
   answerAll(options) {
     for (const option of options) {
-      if (this.endsSkip(option)) this.skip = null
+      this.heed(option)
       this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
       if (this.error) break
     }
@@ -548,7 +771,7 @@ export class Table extends AnyTable {
           if (this.closed) break
           visible = this.ask({ type: 'look' })
         } else {
-          const option = autoChoice(this.state, this.settings, this.skip)
+          const option = this.quietOption ?? autoChoice(this.state, this.settings, this.skip)
           if (!option) {
             this.notice()
             break
