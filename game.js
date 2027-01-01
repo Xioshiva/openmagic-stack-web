@@ -1,6 +1,6 @@
 // Runs one game through the engine's JSON messages (engine/docs/SESSION.md).
 // Nothing here knows about the page, so another interface can reuse it.
-import { aimsAt, attackersOf, listed, losses, News } from './news.js'
+import { aimsAt, attackersOf, listed, losses, News, whyOut } from './news.js'
 
 /** "priority" or {"pay_mana": {...}} both become [name, details]. */
 export function kindOf(decision) {
@@ -129,6 +129,10 @@ export class AnyTable {
   news = null
   fresh = []
 
+  /** Who is out of the game, by seat: {reason, turn}, with the engine's word for the reason. */
+  outs = new Map()
+  turnNow = 0
+
   /** Something that hit the player, in a sentence. The game waits until they have read it, see `goOn`. */
   hit = null
   goOn() {}
@@ -140,7 +144,12 @@ export class AnyTable {
     this.news ??= new News(seat)
     this.news.add(events)
     this.fresh.push(...events)
-    const lines = events.filter(e => e.text).map(e => this.withNames(e.text, names))
+    for (const { event: e } of events) {
+      if (e.type === 'turn_began') this.turnNow = e.turn
+      if (e.type === 'player_lost') this.outs.set(e.player, { reason: e.reason, turn: this.turnNow })
+    }
+    const words = ({ text, event: e }) => (e.type === 'player_lost' ? `Player ${e.player + 1} ${whyOut(e.reason)}` : text)
+    const lines = events.map(words).filter(Boolean).map(line => this.withNames(line, names))
     this.log.push(...lines)
     return lines.length > 0
   }
@@ -263,6 +272,33 @@ export class AnyTable {
       this.log.push(`${this.creatures(left)} could not ${verb} as well.`)
     }
     if (!asked()) this.planned = []
+  }
+
+  /**
+   * How the game ended for the player, or null as long as they are in it: {title, why, players, over}.
+   * `players` has {seat, name, life, lost, words} for each of them, and without `over`, the others play on.
+   */
+  get ending() {
+    const { view, names, seat } = this.state
+    const { result, players, turn } = view
+    const you = this.watching ? null : seat
+    if (!result && (you === null || !players[seat].lost)) return null
+    const who = i => (i === you ? 'You' : names[i])
+    const why = i => {
+      if (!players[i].lost) return ''
+      const { reason, turn: then = turn } = this.outs.get(i) ?? {}
+      return `${whyOut(reason)} ${then ? `in turn ${then}` : 'before the first turn'}`
+    }
+    const won = result?.won
+    const last = players.map((_, i) => i).filter(i => players[i].lost && this.outs.get(i)?.turn === this.turnNow)
+    const reasons = (won === undefined && result ? last : result ? last.filter(i => i !== won) : [seat]).map(i => `${who(i)} ${why(i)}.`)
+    if (result && !reasons.length) reasons.push(`It was over in turn ${turn}, because a card said so or it would have gone on for ever.`)
+    return {
+      title: !result ? 'You are out of the game' : won === undefined ? 'Nobody wins' : won === you ? 'You win!' : `${names[won]} wins`,
+      why: [...reasons, ...(result ? [] : ['The others play on.'])].join(' '),
+      players: players.map((p, i) => ({ seat: i, name: names[i], life: p.life, lost: p.lost, words: i === won ? 'won' : why(i) })),
+      over: Boolean(result),
+    }
   }
 
   nameIn({ battlefield }, id) {

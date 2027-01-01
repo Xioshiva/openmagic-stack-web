@@ -108,6 +108,10 @@ async function playGame(setup, settings) {
     asked++
   }
   assert(table.log.some(l => l.includes('Ann')) && !table.log.some(l => /Player \d/.test(l)))
+  const { title, why, players } = table.ending
+  assert.match(title, /^(You win!|You are out of the game|Nobody wins|Bot( \d)? wins)$/)
+  assert.match(why, /^(.+ in turn \d+\. ?)+(The others play on\.)?$/)
+  assert.equal(players.filter(p => !p.lost).length, table.state.view.result ? 1 : players.length - table.outs.size)
 }
 
 // Node does not fetch files, so a pack that lies next to the page is read here.
@@ -292,6 +296,39 @@ for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}
   const sounds = [[first, 'hit'], [second, 'lost', 1], [second, 'attack', 3], [second, 'turn', 2], [[turn(0)], 'turn'], [[turn(1)], null], [[said(null, 'land_played', {})], 'card'],
     [[said('', 'game_over', { result: { won: 0 } })], 'won'], [[said('', 'game_over', { result: 'draw' })], 'lost']]
   for (const [events, sound, seat = 0] of sounds) assert.equal(soundOf(events, seat), sound)
+}
+
+// How a game ended, for somebody who gives up, and for somebody who watches.
+{
+  const deck = JSON.parse(engine.parseDeck('60 Forest'))
+  const start = async (...bots) => {
+    const table = new Table(engine, { format: 'open', seed: 3, seats: [{ name: 'Ann', deck }, ...bots.map(name => ({ name, deck, bot: 'rules' }))] }, { delay: 0, stops: 'useful', autoPay: true }, () => {})
+    await table.run()
+    return table
+  }
+  const two = await start('Ben')
+  assert.equal(two.ending, null)
+  await two.concede()
+  assert.deepEqual(two.ending, {
+    title: 'Ben wins', why: 'You gave up before the first turn.', over: true,
+    players: [{ seat: 0, name: 'Ann', life: 20, lost: true, words: 'gave up before the first turn' }, { seat: 1, name: 'Ben', life: 20, lost: false, words: 'won' }],
+  })
+  assert(two.log.includes('Ann gave up'))
+  assert.equal(new Guide().lesson(two).title, 'You gave up this game')
+
+  const four = await start('Ben', 'Cat')
+  const going = four.concede()
+  assert.deepEqual([four.ending.title, four.ending.over, four.ending.why], ['You are out of the game', false, 'You gave up before the first turn. The others play on.'])
+  await going
+  assert.match(four.ending.title, /^(Ben|Cat) wins$/)
+  assert.match(four.ending.why, /^(Ben|Cat) had to draw a card from an empty library in turn \d+\.$/)
+  // Somebody in this seat who only watches is not "you".
+  four.bots[0] = true
+  assert.equal(four.ending.players[0].words, 'gave up before the first turn')
+  const { state } = four
+  four.state = { ...state, view: { ...state.view, result: 'draw', players: state.view.players.map(p => ({ ...p, lost: false })) } }
+  assert.equal(four.ending.title, 'Nobody wins')
+  assert.match(four.ending.why, /^It was over in turn/)
 }
 
 // What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.

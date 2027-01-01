@@ -84,6 +84,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - The browser keeps your game against bots after each choice. When you open the page again, the start screen
   offers to **Go on**. It also remembers what you chose there. A game can only go on with the version of the
   rules that it began with.
+- **Concede** asks first. After a game, the page says who won, why, and how everybody else ended. **Play again** starts
+  another game with the same decks.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 

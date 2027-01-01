@@ -38,8 +38,12 @@ const button = ['.prompt .main']
  */
 const lessons = [
   {
+    id: 'gave-up', when: m => m.view.result && m.table.outs.get(m.seat)?.reason === 'conceded', title: 'You gave up this game',
+    text: m => `With “Play again” you get new cards from the same deck, and ${m.others} too. What you have read already comes shorter then.`,
+  },
+  {
     id: 'over', when: m => m.view.result, title: 'That was a whole game',
-    text: 'You know the basics now. On the start screen you can choose another deck for your next game, or play this one again.',
+    text: 'You know the basics now. With “Play again” you get new cards from the same deck. On the start screen there are other decks.',
   },
   {
     id: 'hit', when: m => m.table.hit, title: 'That cost you life', at: () => ['.mine .avatar'],
@@ -159,7 +163,7 @@ export class Guide {
 }
 
 /** The first seed from `from` on with which seat 0 begins, with `lands` lands and something to cast in the second turn. */
-export function goodStart(engine, setup, from, lands = 3) {
+export function goodStart(engine, setup, from = Math.floor(Math.random() * 65536), lands = 3) {
   for (let seed = from; seed < from + 500; seed++) {
     const game = new engine.GameSession(JSON.stringify({ ...setup, seed: String(seed) }))
     const { view } = JSON.parse(game.handle(0, '{"type":"look","seen":0}'))

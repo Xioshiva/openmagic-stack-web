@@ -35,6 +35,12 @@ export const aimsAt = (item, view, seat) => item.targets.some(t => t.player === 
   || view.battlefield.some(c => c.id === t.object && c.now.controller === seat)
   || view.stack.some(s => s.id === t.object && s.controller === seat))
 
+/** Why somebody is out of the game, for a sentence that begins with their name or with "You". */
+export const whyOut = reason => ({
+  life: 'had no life left', empty_library: 'had to draw a card from an empty library', poison: 'had too many poison counters',
+  commander_damage: 'took too much damage from one commander', conceded: 'gave up', effect: 'lost because a card said so',
+}[reason] ?? 'lost')
+
 /** At most this many things of one player are named. */
 const MOST = 8
 

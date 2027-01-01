@@ -277,6 +277,16 @@ aside > * { flex: none; }
 .window header button { border: 0; padding: 2px 8px; }
 .window .cards { --card-h: 168px; --card-w: calc(var(--card-h) * .7176); overflow: auto; padding: 12px; display: flex; flex-wrap: wrap; gap: 10px; }
 .same { display: grid; justify-items: center; gap: 4px; }
+/* How the game ended */
+.end { min-width: min(440px, 100%); }
+.end > :not(header) { margin: 12px 18px 0; }
+.end .result { font-size: 1.7rem; font-weight: 700; line-height: 1.2; }
+.end ul { padding: 8px 0 0; list-style: none; display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 4px 16px; border-top: 1px solid var(--line); overflow: auto; }
+.end li { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+.end li.lost { color: var(--soft); }
+.end li strong { color: var(--seat); overflow: hidden; text-overflow: ellipsis; }
+.end li span:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
+.end .buttons { flex: none; padding-bottom: 14px; }
 /* Cards to put in order: what stays on top, and below it what goes away. */
 .window.order { --card-h: clamp(84px, min(19.5vh, 38vw), 168px); --card-w: calc(var(--card-h) * .7176); min-width: min(420px, 100%); max-height: 88vh; user-select: none; }
 .zone { padding: 8px 12px 0; overflow: auto; }

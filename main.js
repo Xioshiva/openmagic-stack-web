@@ -178,7 +178,7 @@ async function startScreen() {
     start.disabled = true
     start.textContent = 'Loading cards…'
     try {
-      const seed = data.get('seed').trim() || String(crypto.getRandomValues(new Uint32Array(1))[0])
+      const seed = data.get('seed').trim() || byChance()
       if (!/^\d+$/.test(seed)) throw new Error('The shuffle number must be a whole number.')
       const format = chosen.id
       const deck = async (field, owner) => {
@@ -207,6 +207,8 @@ async function startScreen() {
     }
   }
 }
+
+const byChance = () => String(crypto.getRandomValues(new Uint32Array(1))[0])
 
 /** The words in a text that the engine can explain. None before it is loaded, as in a game on a server. */
 function explain(text) {
@@ -270,7 +272,7 @@ function firstGame() {
         const [mine, theirs] = [pack.first.mine, pack.first.theirs].map(list => JSON.parse(engine.parseDeck(list)))
         const name = saved('start')?.name?.trim() || 'Player'
         const setup = { format: 'open', seats: [{ name, deck: mine }, { name: 'Robin', deck: theirs, bot: JSON.parse(engine.bots())[0] }] }
-        return { ...setup, seed: goodStart(engine, setup, crypto.getRandomValues(new Uint16Array(1))[0]) }
+        return { ...setup, seed: goodStart(engine, setup) }
       })
       await play(setup, id, undefined, null, [])
     } catch (e) {
@@ -365,16 +367,30 @@ async function play(setup, pack, guest, record = null, lessons = null) {
     kept = revision
     save('game', { pack, guest, at: Date.now(), record: game.record(), ...(guide && { lessons: [...guide.seen] }) })
   }
+  const end = () => {
+    table.close()
+    save('game', null)
+    view.destroy()
+  }
   settings.fullControl = false
   view = new View(root, {
     looks,
     guide,
     onSettings: guide ? undefined : saveSettings,
     onLeave() {
-      table.close()
-      save('game', null)
-      view.destroy()
+      end()
       startScreen()
+    },
+    async onAgain() {
+      end()
+      try {
+        const next = { format: setup.format, seats }
+        await play({ ...next, seed: guide ? goodStart(engine, next) : byChance() }, pack, guest, null, guide && [...guide.seen])
+      } catch (e) {
+        await startScreen()
+        const problem = root.querySelector('form > .problem')
+        if (problem) problem.textContent = e.message
+      }
     },
     onSave: () => saveRecord(view, table.game.record(), seed),
   })

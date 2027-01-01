@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { autoChoice, definitionOf, kindOf, steps } from './game.js'
+import { whyOut } from './news.js'
 import { Online } from './online.js'
 import { cardsIn, OnlineTable } from './online-table.js'
 import starter from './packs/starter.js'
@@ -317,7 +318,8 @@ const story = async p => {
   const again = new Online(address)
   await again.resume({ address, room: p.online.seat.room, token: p.online.seat.token })
   for (let i = 0; i < 100 && !again.update; i++) await wait(10)
-  const lines = again.update.events.filter(e => e.text).map(e => p.table.withNames(e.text, update.names))
+  const ends = ({ event: e, text }) => (e.type === 'player_lost' ? `Player ${e.player + 1} ${whyOut(e.reason)}` : text)
+  const lines = again.update.events.map(ends).filter(Boolean).map(line => p.table.withNames(line, update.names))
   again.close()
   return lines
 }

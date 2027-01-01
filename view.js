@@ -152,17 +152,19 @@ export class View {
    * onSettings is called after the player changed a setting, and onDraw after the page was drawn.
    * onFold is called after the player folded the panel with the log away, or opened it again.
    * next: what the button after a game says, which calls onLeave.
+   * onAgain, if there is one, starts another game with the same decks.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text. `explain` gives the
    * words in a text that need an explanation: [{name, text}].
    * guide: tells a new player what to do, see guide.js.
    */
-  constructor(root, { onLeave, onSave, onSettings, onDraw, onFold, next = 'New game', looks, guide }) {
+  constructor(root, { onLeave, onAgain, onSave, onSettings, onDraw, onFold, next = 'Choose other decks', looks, guide }) {
     this.root = root
     this.guide = guide
     this.looks = looks
     this.onLeave = onLeave
+    this.onAgain = onAgain
     this.onSave = onSave
     this.onSettings = onSettings
     this.onDraw = onDraw
@@ -174,6 +176,8 @@ export class View {
     this.menu = null
     this.open = null
     this.optionsOpen = false
+    /** What the player has read about the end: "out" of the game, or the game is "over". */
+    this.endRead = null
     /** Cards that the player puts in order, see `readOrder`, and the one that they drag. */
     this.order = null
     this.held = null
@@ -205,7 +209,8 @@ export class View {
       }
       // Whoever plays with the mouse means the main button, also after clicking a card.
       const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
-      if (e.key !== ' ' || e.target.closest?.(busy)) return
+      // Nor does the key that goes on all the time start another game.
+      if (e.key !== ' ' || e.target.closest?.(busy) || this.table?.ending) return
       e.preventDefault()
       this.root.querySelector('.prompt .main, .window .main')?.click()
     }
@@ -1080,6 +1085,7 @@ export class View {
     // On a small screen the stops only show when the player wants to change them.
     const open = !this.small || this.stopsOpen
     const change = () => { this.stopsOpen = !open; this.draw(table) }
+    const next = canGo && view.active === view.viewer ? 'End turn' : label('Next turn')
     return h(`nav.phases${plays ? '.stops' : ''}${open ? '' : '.shut'}`, { 'aria-label': 'Steps of the turn' },
       plays ? h('div.head', { title: this.say('Stops: click next to a step, and the game always waits for you there') },
         this.small ? h('button.step', { 'aria-expanded': open, 'data-key': 'stops', onclick: change }, 'Stops') : h('span', {}, 'Stops'),
@@ -1096,7 +1102,7 @@ export class View {
           // Nobody gets to act in the untap step.
           plays && step !== 'untap' ? ['mine', 'theirs'].map(whose => this.stopMark(whose, name, [step, other].filter(Boolean))) : null)
       }),
-      h('div', {}, h('button.step.next', { title: label('Next turn'), 'aria-label': label('Next turn'), disabled: !canGo, onclick: () => table.skipTo() }, icon('next'))))
+      h('div', {}, h('button.step.next', { title: next, 'aria-label': next, disabled: !canGo, onclick: () => table.skipTo() }, icon('next'))))
   }
 
   /** Marks these steps, which share a place on the bar, as a stop in the player's own turns or in others'. */
@@ -1187,11 +1193,8 @@ export class View {
     const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
     const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.watching ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
     const text = message => h('p', { role: 'status' }, turn, symbols(this.say(message)))
-    if (view.result) {
-      const won = view.result.won
-      const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.watching ? 'You win!' : `${names[won]} wins.`
-      return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, this.next)))
-    }
+    const { ending } = table
+    if (ending?.over) return h('div.prompt.over', {}, text(`${ending.title.replace(/!$/, '')}${/!$/.test(ending.title) ? '!' : '.'}`), h('div.buttons', {}, this.nextButtons()))
     if (table.hit) return h('div.prompt.asking.hit', {}, text(table.hit), h('div.buttons', {}, h('button.main', { onclick: () => table.goOn(), 'data-key': 'go on' }, 'Go on')))
     const { settings } = table
     const full = settings.fullControl ? '.full' : ''
@@ -1202,7 +1205,7 @@ export class View {
     }, h('i'), 'Full control')
     if (!table.myTurnToChoose) {
       const waits = view.waiting_for === null ? '…' : `${names[view.waiting_for]} is ${table.thinking === null ? 'playing' : 'thinking'}…`
-      return h(`div.prompt${full}`, {}, control, text(table.note ?? waits))
+      return h(`div.prompt${full}`, {}, ending ? null : control, text(table.note ?? waits), ending && !table.online ? h('div.buttons', {}, this.nextButtons(false)) : null)
     }
 
     const [kind] = kindOf(this.state.decision)
@@ -1210,10 +1213,30 @@ export class View {
     const buttons = table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
       h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
-      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, 'Skip to next turn'))
+      buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, view.active === view.viewer ? 'End turn' : 'Skip to next turn'))
     }
     if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
     return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
+  }
+
+  /** What the player can do after a game. `first`: whether one of them stands out. */
+  nextButtons(first = true) {
+    const again = this.onAgain && h('button', { onclick: this.onAgain, 'data-key': 'again' }, 'Play again')
+    const all = [again, h('button', { onclick: this.onLeave, 'data-key': 'leave' }, this.next)].filter(Boolean)
+    for (const [i, b] of all.entries()) b.className = first && !i ? 'main' : 'quiet'
+    return all
+  }
+
+  /** How the game ended, for everybody at the table. */
+  endWindow({ title, why, players, over }) {
+    const close = () => { this.endRead = over ? 'over' : 'out'; this.draw(this.table) }
+    const look = h('button.quiet', { onclick: close, 'data-key': 'look' }, over ? 'Look at the table' : 'Keep watching')
+    return h('section.window.end', { 'aria-label': title },
+      h('header', {}, h('h2', {}, over ? 'The game is over' : 'The game goes on'), h('button.quiet', { onclick: close, 'aria-label': 'Close' }, '✕')),
+      h('p.result', {}, title), h('p', {}, why),
+      h('ul', {}, players.map(({ seat, name, life, lost, words }) => h(`li${lost ? '.lost' : ''}`, {},
+        h(`strong.p${seat}`, {}, name), h('span', {}, `${life} life`), h('span', {}, words)))),
+      h('div.buttons', {}, over || !this.table.online ? this.nextButtons() : null, look))
   }
 
   /** Nobody fights before the player presses the first one of these. */
@@ -1287,6 +1310,8 @@ export class View {
       if (cards.length) found.push(box(`${label === 'Command' ? 'Command zone' : label} of ${names[seat]}`, [...cards].reverse().map(c => this.card(c)), close))
       else this.open = null
     }
+    const { ending } = this.table
+    if (ending && this.endRead !== 'over' && (ending.over || !this.endRead)) found.unshift(this.endWindow(ending))
     return found.length ? h('div.windows', {}, found) : null
   }
 
@@ -1490,7 +1515,15 @@ export class View {
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
-      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.table.concede() }, 'Concede'))
+      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.concede() }, 'Concede'))
+  }
+
+  async concede() {
+    const others = this.state.view.players.filter(p => !p.lost).length > 2
+    if (this.small) this.setPanel(false)
+    const sure = await ask('Concede this game?', `You lose it, and there is no way back.${others ? ' The others play on without you.' : ''}`, [['Concede', true]])
+    // The game goes on behind the question, and can be over by now.
+    if (sure && !this.table.ending) this.table.concede()
   }
 
   /** Arrows from blockers to attackers, and from spells and attackers to what they aim at. */
