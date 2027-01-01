@@ -2,7 +2,8 @@
 import { adviceFor, wordsFor } from './deck-import.js'
 import { h } from './view.js'
 
-const OWN = 'own'
+/** The value of the menu entry for a list of one's own. */
+export const OWN = 'own'
 /** More than any real deck, and less than a game server takes in one message. */
 const LONGEST_LIST = 20_000
 
@@ -21,11 +22,12 @@ export function deckOptions(decks, last) {
 export class DeckField {
   /**
    * own: a list that the player wrote earlier. Without it, their own list starts as the deck that was shown.
+   * leader: the commander that they chose for it.
    * read(text): what a list says, see readList in decks.js. If it fails, the list goes on as it is written.
    * onChange(): called when the player changes something.
    */
-  constructor({ label, name, rows, own, read, onChange = () => {} }) {
-    Object.assign(this, { label, own, read })
+  constructor({ label, name, rows, own, leader, read, onChange = () => {} }) {
+    Object.assign(this, { label, name, own, read, wanted: leader })
     this.decks = []
     this.select = h('select', { name, 'aria-label': label, onchange: () => { this.show(); onChange() } })
     this.list = h('textarea', {
@@ -35,7 +37,7 @@ export class DeckField {
       // After a paste at once, and when the player is done with the field.
       onchange: () => this.look(), onpaste: () => setTimeout(() => this.look()),
     })
-    this.leader = h('select', { name: `${name}-leader`, onchange: () => { this.tell(); onChange() } })
+    this.leader = h('select', { name: `${name}-leader`, onchange: () => { this.wanted = this.leader.value; this.tell(); onChange() } })
     this.led = h('label.led', { hidden: true }, 'Commander ', this.leader)
     this.told = h('p.small', { role: 'status' })
   }
@@ -72,9 +74,8 @@ export class DeckField {
     if (this.known || text !== this.list.value) return found
     this.found = found
     const ways = found?.ways ?? []
-    const { value } = this.leader
     this.leader.replaceChildren(...ways.map(({ name }) => h('option', { value: name }, name)))
-    if (ways.some(w => w.name === value)) this.leader.value = value
+    if (ways.some(w => w.name === this.wanted)) this.leader.value = this.wanted
     this.led.hidden = !ways.length
     this.told.textContent = advice ?? ''
     if (found) this.tell()

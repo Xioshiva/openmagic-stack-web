@@ -32,8 +32,10 @@ The engine enforces the rules, so you never move cards or count life yourself.
   always shows the menu.
 - The bar on the left shows the step of the turn. Click a later step to go on to it,
   or the arrow to go on to the next turn.
-- To attack, click the creatures that should attack, then the button. **Attack with all**
-  attacks with everything at once.
+- To attack, click the creatures that should attack, then the button. **Pick all** takes everybody.
+  If there is more than one player or planeswalker to attack, click whom, or choose in the menu. Blocks work
+  the same way: first your creature, then the attacker. Until you press the button nothing has happened,
+  and a second click takes a creature back.
 - Many equal cards lie on a pile, with their number on it.
 - Click a graveyard, exile pile or command zone to look through it.
 - A card that can be cast in another way, or as another face, asks which one you want and
@@ -55,10 +57,15 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Stops** are steps where the game always waits for you. Click the marks next to a step on
   the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping,
   and when you act, attack or block there, the skipping ends.
-  The browser remembers your stops for the next game.
+  The browser remembers your stops and the other options for the next game.
+- You end your turn yourself, with **End turn** or the arrow. If you would rather have the page go on when
+  there is nothing left to use, turn off **Wait for “End turn” in my turns** under Options.
 - With **Full control** on (key F), the game asks you at every chance to act and passes nothing for you.
   Only **Pay mana for me** still works. It is off when a game starts.
 - Turn off **Pay mana for me** to tap lands yourself.
+- The browser keeps your game against bots after each choice. When you open the page again, the start screen
+  offers to **Go on**. It also remembers what you chose there. A game can only go on with the version of the
+  rules that it began with.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 

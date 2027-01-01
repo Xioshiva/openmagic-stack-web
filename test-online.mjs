@@ -25,7 +25,8 @@ async function until(what, test) {
 }
 
 const program = process.argv[2]
-const address = program ? '127.0.0.1:7959' : 'stand-in'
+// A port of its own for each run of this test.
+const address = program ? `127.0.0.1:${20000 + process.pid % 10000}` : 'stand-in'
 
 // ---- The stand-in ----
 
@@ -213,7 +214,7 @@ async function start(players, list = lists.fight) {
 
 /** Plays a whole game, by what comes up. `each` is called before every decision. */
 async function play(players, each = () => {}) {
-  const did = { attacks: 0, skips: 0, back: 0, choices: 0 }
+  const did = { attacks: 0, blocks: 0, skips: 0, back: 0, choices: 0 }
   const person = async p => {
     for (let step = 0; await p.turn(); step++) {
       const { table } = p
@@ -223,10 +224,29 @@ async function play(players, each = () => {}) {
       if (table.state.can_take_back && step % 7 === 0) {
         await table.takeBack()
         did.back++
-      } else if (table.attacks.length && step % 3) {
-        await table.attackWithAll()
-        did.attacks++
-        assert.equal(table.attacks.length, 0)
+      } else if (table.fightAsked && step % 7) {
+        // The plan is made here, and the server hears of it when the fight begins.
+        if (step % 2) table.pickAll()
+        else for (const o of options.filter(o => o.choice !== 'done').slice(0, 1 + step % 4)) table.toggleFight(o)
+        if (!table.canFight) table.toggleFight(options[0])
+        assert.equal(table.state, before)
+        const count = table.planned.length
+        const { combat } = table
+        const draws = p.draws
+        const done = table.fight()
+        // Another click while the answers are on their way does nothing.
+        table.fight()
+        table.toggleFight(options.at(-1))
+        await done
+        // Some attackers may need more blockers than the plan gave them. Or the cable was cut (see below), and the rest of the plan is still there.
+        if (table.fightAsked && table.state.view.turn === before.view.turn && table.myTurnToChoose) {
+          assert(table.error || step < 13)
+          table.error = null
+        } else {
+          assert(p.draws > draws)
+          if (count && combat.some(a => !a.blockers.length)) did.attacks++
+          else if (count) did.blocks++
+        }
       } else if (step % 29 === 28 && table.skipOption) {
         await table.skipTo(step % 2 ? undefined : steps[step % steps.length])
         did.skips++
@@ -339,7 +359,7 @@ try {
   const [ann, ben] = players
   await ann.online.create('Ann', { format: 'open', seats: 2, pace_ms: 0 })
   await ben.online.join(ann.online.seat.room, 'Ben')
-  const total = { attacks: 0, skips: 0, back: 0, choices: 0 }
+  const total = { attacks: 0, blocks: 0, skips: 0, back: 0, choices: 0 }
   for (const [stops, autoPay] of [['useful', true], ['possible', true], ['always', false]]) {
     for (const p of players) Object.assign(p.settings, { stops, autoPay })
     await start(players)
@@ -368,7 +388,8 @@ try {
     await wait(20)
     assert.equal(ann.draws, draws)
   }
-  for (const key in total) assert(total[key] > 2, `${key}: ${total[key]}`)
+  // A server shuffles anew each time, and in some games there is no good moment to block.
+  for (const key in total) assert(total[key] > ({ blocks: program ? -1 : 0 }[key] ?? 2), `${key}: ${total[key]}`)
 
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
   await scry(players)
@@ -395,6 +416,25 @@ try {
       await (ann.table.skipOption ? ann.table.skipTo() : ann.table.choose(ann.table.state.decision.options.at(-1)))
     } else await ben.table.choose(ben.table.state.decision.options[0])
   }
+  // The player ends their own turn, also when there is nothing to use, unless they skip the rest of it.
+  ann.settings.stopAt = { mine: [], theirs: [] }
+  ann.settings.endTurn = true
+  ann.table.run()
+  const asked = {}
+  while (Object.keys(asked).length < 7 && await Promise.race([ann.turn(), ben.turn()])) {
+    if (ann.table.myTurnToChoose) {
+      const { view, decision } = ann.table.state
+      const mine = view.active === 0 && kindOf(decision)[0] === 'priority' && !view.stack.length
+      if (mine && view.step === 'postcombat_main') asked[view.turn] = 'asked'
+      if (mine && view.turn % 4 === 1 && ann.table.skipOption && view.step !== 'postcombat_main') {
+        asked[view.turn] = 'skipped'
+        await ann.table.skipTo()
+      } else await ann.table.choose(easy(ann.table))
+    } else await ben.table.choose(easy(ben.table))
+  }
+  const own = Object.keys(asked).map(Number)
+  assert.deepEqual(own, own.map((_, i) => own[0] + 2 * i))
+  for (const n of own) assert.equal(asked[n], n % 4 === 1 ? 'skipped' : 'asked', `turn ${n}`)
   ann.table.concede()
   await until('the end', () => ben.table.state.view.result)
   // Ben won, Ann is the first player.

@@ -1,8 +1,8 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
-import { DeckField } from './deck-field.js'
+import { DeckField, OWN } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
-import { definitionOf, steps, Table } from './game.js'
+import { defaults, definitionOf, steps, Table } from './game.js'
 import { connect, joinScreen } from './lobby.js'
 import { rememberedSeat } from './online.js'
 import { OnlinePage } from './online-page.js'
@@ -12,20 +12,25 @@ import { save, saved, tabStorage } from './storage.js'
 import { h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
-const settings = { stops: 'useful', stopAt: savedStops(), fullControl: false, autoPay: true, delay: 400, reasons: false }
-let packId = Object.keys(packs)[0]
+const settings = savedSettings()
+let packId = packs[saved('start')?.pack] ? saved('start').pack : Object.keys(packs)[0]
 let players = {}
 /** Resolves when the engine is loaded. */
 let ready
 
-/** The steps that the player marked in earlier games. */
-function savedStops() {
-  const marked = saved('stops')
+/** What the player chose in earlier games. Full control is off at the beginning of each. */
+function savedSettings() {
+  const old = saved('settings') ?? {}
+  const same = Object.keys(defaults).filter(key => typeof old[key] === typeof defaults[key])
+  const marked = old.stopAt ?? saved('stops')
   const known = list => steps.filter(s => Array.isArray(list) && list.includes(s))
-  return { mine: known(marked?.mine), theirs: known(marked?.theirs) }
+  return {
+    ...defaults, ...Object.fromEntries(same.map(key => [key, old[key]])),
+    stopAt: { mine: known(marked?.mine), theirs: known(marked?.theirs) }, fullControl: false,
+  }
 }
 
-const saveStops = () => save('stops', settings.stopAt)
+const saveSettings = () => save('settings', { ...settings, fullControl: false })
 
 /** The buttons that change between the two start screens. */
 const modes = now => h('nav.modes', { 'aria-label': 'How to play' }, [
@@ -56,6 +61,7 @@ async function startScreen() {
   const cards = h('label', {}, 'Cards ', pick('pack', Object.entries(packs).map(([id, p]) => [id, p.name]), packId, {
     onchange: async e => {
       packId = e.target.value
+      save('start', { ...saved('start'), pack: packId })
       await startScreen()
       root.querySelector('.start [name=pack]')?.focus()
     },
@@ -71,10 +77,12 @@ async function startScreen() {
   const load = async format => {
     if (!decksOf.has(format)) decksOf.set(format, await readyDecks(pack, format))
   }
+  // What the player chose the last time.
+  const last = saved('start') ?? {}
   let formats, chosen
   try {
     formats = await withCards(pack, () => JSON.parse(engine.formats()))
-    chosen = formats.find(f => f.id === saved('format')) ?? formats.find(f => f.id === 'sixty_card')
+    chosen = formats.find(f => f.id === last.format) ?? formats.find(f => f.id === 'sixty_card')
     await load(chosen.id)
   } catch (e) {
     note.textContent = `The cards did not load (${e.message}).`
@@ -84,18 +92,20 @@ async function startScreen() {
   if (!waiting.isConnected) return
 
   const read = text => readList(pack, text, chosen.id)
-  const mine = new DeckField({ label: 'Your deck', name: 'mine', rows: 12, read })
-  const theirs = new DeckField({ label: "The bot's deck", name: 'theirs', rows: 12, read })
-  const deckFields = [mine, theirs].map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.led, d.told))
+  const fields = [['Your deck', 'mine'], ["The bot's deck", 'theirs']].map(([label, name]) =>
+    new DeckField({ label, name, rows: 12, read, own: last[`${name}-list`], leader: last[`${name}-leader`] }))
+  const [mine, theirs] = fields
+  const deckFields = fields.map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.led, d.told))
   const opponents = h('select', { name: 'opponents' })
   const inWords = h('p.small', { role: 'status' })
   const showFormat = () => {
     inWords.textContent = `${formatInWords(chosen)}.`
     const decks = decksOf.get(chosen.id)
-    for (const [i, field] of [mine, theirs].entries()) {
-      // A list of their own stays.
-      const own = field.decks.length && !field.known
-      field.offer(decks, own || !decks.length ? -1 : i % decks.length)
+    for (const [i, field] of fields.entries()) {
+      // A list of their own stays, and so does a deck that this format has, too.
+      const name = field.decks.length ? field.known?.name ?? OWN : last[field.name]
+      const same = decks.findIndex(d => d.name === name)
+      field.offer(decks, name === OWN || !decks.length ? -1 : same >= 0 ? same : i % decks.length)
     }
     const { value } = opponents
     const most = Math.min(3, chosen.max_players - 1)
@@ -108,15 +118,15 @@ async function startScreen() {
       await load(wanted)
       if (format.value !== wanted) return
       chosen = formats.find(f => f.id === wanted)
-      save('format', wanted)
       showFormat()
+      remember()
     },
   })
   showFormat()
 
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
-  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top,
+  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, keptGame(),
     h('div.rules', {}, h('div.fields', {}, cards, h('label', {}, 'Format ', format)), inWords),
     h('div.decks', {}, deckFields),
     h('div.fields', {},
@@ -128,12 +138,29 @@ async function startScreen() {
     h('p.problem', { role: 'alert' }),
     start,
     h('p.small', {}, pack.credit ?? 'Unofficial fan project, not affiliated with Wizards of the Coast.'))
+  for (const name of ['name', 'who', 'opponents', 'bot']) {
+    const field = form.elements[name]
+    if (field.options ? [...field.options].some(o => o.value === last[name]) : last[name]) field.value = last[name]
+  }
+  form.addEventListener('change', remember)
   root.replaceChildren(form)
+
+  function remember() {
+    const choices = Object.fromEntries(new FormData(form))
+    delete choices.seed
+    for (const { name, known } of fields) {
+      choices[name] = known?.name ?? OWN
+      if (!known) continue
+      delete choices[`${name}-list`]
+      delete choices[`${name}-leader`]
+    }
+    save('start', choices)
+  }
 
   async function begin(data) {
     form.querySelector('.problem').textContent = ''
+    remember()
     start.disabled = true
-    const guests = {}
     start.textContent = 'Loading cards…'
     try {
       const seed = data.get('seed').trim() || String(crypto.getRandomValues(new Uint32Array(1))[0])
@@ -157,13 +184,8 @@ async function startScreen() {
       const me = data.get('who') === 'bot' ? { name: called, bot } : { name: data.get('name').trim() || 'Player' }
       const others = Array.from({ length: count }, (_, i) => ({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: other, bot }))
       const seats = [{ ...me, deck: ours }, ...others]
-      for (const [i, seat] of seats.entries()) if (player && seat.bot) guests[i] = await player.join({ seat: i, deck: seat.deck })
-      const looks = await findLooks(pack, [ours, other])
-      // The player can have gone somewhere else meanwhile.
-      if (!form.isConnected) throw new Error('not here any more')
-      play({ format, seed, seats }, looks, guests)
+      await play({ format, seed, seats }, packId, player && data.get('bot'))
     } catch (e) {
-      for (const guest of Object.values(guests)) guest.close?.()
       form.querySelector('.problem').textContent = e.message
       start.disabled = false
       start.textContent = 'Start game'
@@ -216,23 +238,89 @@ async function findLooks(pack, decks) {
 /** The tokens that a card can make. */
 const tokensOf = card => [...JSON.stringify(card).matchAll(/"token":"([^"]+)"/g)].map(([, name]) => name)
 
-function play(setup, looks, guests) {
+/** The game that the player has not finished, with a button to go on, or null. */
+function keptGame() {
+  const game = saved('game')
+  let record
+  try {
+    record = JSON.parse(game.record)
+  } catch {
+    return null
+  }
+  if (!packs[game.pack]) return null
+  const { setup: { seats }, summary: { turn, players: counts } } = record
+  const list = names => new Intl.ListFormat('en').format(names)
+  const bots = seats.filter(s => s.bot).map(s => s.name)
+  const mine = !seats[0].bot
+  const when = new Date(game.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  const problem = h('p.problem', { role: 'alert' })
+  const go = h('button.main', { type: 'button', onclick: goOn }, 'Go on')
+  const box = h('section.kept', { 'aria-label': 'Your last game' },
+    h('p', {}, h('strong', {}, mine ? `Your game against ${list(bots)} is not over.` : `The game of ${list(bots)} is not over.`),
+      ` Turn ${turn}, ${mine ? `you have ${counts[0].life} life, ` : ''}last played ${when}. A new game takes its place.`),
+    problem,
+    h('div.buttons', {}, go, h('button.quiet', { type: 'button', onclick: () => { save('game', null); box.remove() } }, 'Delete it')))
+  return box
+
+  async function goOn() {
+    problem.textContent = ''
+    go.disabled = true
+    go.textContent = 'Loading cards…'
+    try {
+      await play(record.setup, game.pack, game.guest, game.record)
+    } catch (e) {
+      console.warn('The game does not go on:', e)
+      problem.textContent = e.refused ? 'This game was played with another version of the rules, so it can\'t go on with this one.' : e.message
+      go.textContent = 'Go on'
+      go.disabled = false
+    }
+  }
+}
+
+/**
+ * Starts a game, or goes on with `record`, which has a setup of its own.
+ * guest: the id of the player from outside the engine who plays instead of the bots, if any.
+ */
+async function play(setup, pack, guest, record = null) {
+  const { seats, seed } = setup
+  const guests = {}
+  const before = root.firstElementChild
+  let looks
+  try {
+    await withCards(packs[pack], () => {})
+    for (const [i, seat] of seats.entries()) if (guest && seat.bot) guests[i] = await players[guest].join({ seat: i, deck: seat.deck })
+    looks = await findLooks(packs[pack], seats.map(s => s.deck))
+    if (before !== root.firstElementChild) throw new Error('The player went somewhere else meanwhile.')
+  } catch (e) {
+    for (const g of Object.values(guests)) g.close?.()
+    throw e
+  }
   let table
+  let kept
+  /** Keeps the game in the browser for as long as the player can go on with it. */
+  const keep = ({ state: { view, revision }, game, watching }) => {
+    if (view.result || (view.players[0].lost && !watching)) return save('game', null)
+    if (kept === revision) return
+    kept = revision
+    save('game', { pack, guest, at: Date.now(), record: game.record() })
+  }
   settings.fullControl = false
   const view = new View(root, {
     looks,
-    onStops: saveStops,
+    onSettings: saveSettings,
     onLeave() {
       table.close()
+      save('game', null)
       view.destroy()
       startScreen()
     },
-    onSave: () => saveRecord(view, table.game.record(), setup.seed),
+    onSave: () => saveRecord(view, table.game.record(), seed),
   })
   try {
-    table = new Table(engine, setup, settings, t => view.draw(t), guests)
+    table = new Table(engine, setup, settings, t => { view.draw(t); keep(t) }, guests, record)
   } catch (e) {
     view.destroy()
+    for (const g of Object.values(guests)) g.close?.()
     throw e
   }
   table.run()
@@ -259,7 +347,9 @@ function togetherScreen(problem = '') {
 function takeSeat(online) {
   // The code of the room did its work, and the same link should work again later.
   if (location.hash) history.replaceState(history.state, '', '#')
-  return new OnlinePage(root, online, { settings, onStops: saveStops, saveRecord, onEnd: togetherScreen, cards: new RoomCards(online) })
+  return new OnlinePage(root, online, {
+    settings, onSettings: saveSettings, saveRecord, onEnd: togetherScreen, cards: new RoomCards(online),
+  })
 }
 
 /** The cards and formats that the server of a room has, as far as this page has them, too. */

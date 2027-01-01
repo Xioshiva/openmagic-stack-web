@@ -17,12 +17,12 @@ const time = ms => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 
 export class OnlinePage {
   /**
    * online: a connection that has a seat, or that comes back to one.
-   * settings, onStops: as for the view. saveRecord(view, record) gives the player a file.
+   * settings, onSettings: as for the view. saveRecord(view, record) gives the player a file.
    * onEnd(why): called when the seat is gone, with a text for the player or ''.
    * cards: what the page knows about decks for the server, see RoomCards in main.js.
    */
-  constructor(root, online, { settings, onStops, saveRecord, onEnd, cards }) {
-    Object.assign(this, { online, settings, onStops, saveRecord, onEnd, cards })
+  constructor(root, online, { settings, onSettings, saveRecord, onEnd, cards }) {
+    Object.assign(this, { online, settings, onSettings, saveRecord, onEnd, cards })
     /** How loud everybody speaks, by seat. */
     this.levels = []
     this.banner = h('div.banner', { role: 'status', hidden: true })
@@ -229,7 +229,7 @@ class OnlineGame {
     this.view = new View(table, {
       looks: this.cards, next: 'Back to the room',
       onLeave: () => page.toLobby(),
-      onStops: () => { page.onStops(); this.table.sendSettings() },
+      onSettings: () => { page.onSettings(); this.table.sendSettings() },
       onDraw: () => this.signs(),
       onSave: () => online.record().then(record => page.saveRecord(this.view, JSON.stringify(record)), e => this.view.showText('The record did not come', `${sentence(e)}.`)),
     })
