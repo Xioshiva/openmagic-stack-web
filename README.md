@@ -27,6 +27,8 @@ by double-click. It needs Node.
 The table is arranged like the one in [Cockatrice](https://cockatrice.github.io).
 The engine enforces the rules, so you never move cards or count life yourself.
 
+- **Play a first game with help** on the start page is for people who don't know the game yet. It explains every
+  step when it comes up.
 - Cards with a yellow border can be used now. Click one, or drag it from your hand
   to the table. If there is more than one way to use it, a menu opens. A right click
   always shows the menu.
@@ -121,6 +123,7 @@ the voice channel. Then nobody has to turn on anything.
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
 | `voice.js` | Measures how loud somebody speaks |
 | `decks.js` | Asks the engine about a pack: its formats, its ready-made decks, and lists that somebody pasted |
+| `guide.js` | The lessons of a first game, and when each of them comes up |
 | `card-search.js` | The window that finds cards and puts them into a deck. The engine does the search |
 | `deck-field.js` | Draws the choice of a deck, on the start page and in a room |
 | `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |

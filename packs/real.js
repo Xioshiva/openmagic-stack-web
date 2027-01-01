@@ -16,6 +16,28 @@ const easy = [
   'Black: creatures and removal', 'Blue and red: spells',
 ]
 
+/** The decks of a first game with explanations: few words, and something to do in most turns. */
+const first = {
+  mine: `17 Forest
+4 Runeclaw Bear
+3 Garruk's Companion
+4 Centaur Courser
+3 Giant Spider
+2 Rumbling Baloth
+2 Colossal Dreadmaw
+4 Giant Growth
+1 Vastwood Gorger`,
+  theirs: `18 Mountain
+3 Raging Goblin
+4 Goblin Piker
+4 Gray Ogre
+3 Canyon Minotaur
+2 Hill Giant
+2 Fire Elemental
+3 Shock
+1 Lava Axe`,
+}
+
 /** Files of the engine that were read. */
 const files = new Map()
 
@@ -43,6 +65,7 @@ export default {
   formats: () => Promise.all([read('formats.json'), read('pools.txt')]),
   decks: () => read('decks.txt'),
   easy,
+  first,
   pictures: { printings },
   credit: 'Card names and pictures belong to Wizards of the Coast. Pictures come from Scryfall. This is an unofficial fan project, not approved by either.',
 }

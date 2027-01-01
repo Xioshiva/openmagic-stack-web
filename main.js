@@ -4,6 +4,7 @@ import { CardSearch } from './card-search.js'
 import { DeckField, OWN } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
+import { goodStart, Guide } from './guide.js'
 import { waitFor } from './loading.js'
 import { connect, joinScreen } from './lobby.js'
 import { rememberedSeat } from './online.js'
@@ -33,6 +34,9 @@ function savedSettings() {
     stopAt: { mine: known(marked?.mine), theirs: known(marked?.theirs) }, fullControl: false,
   }
 }
+
+/** How a game with explanations asks. */
+const usual = Object.fromEntries(['stops', 'stopAt', 'endTurn', 'hits', 'autoPay', 'explain', 'panel'].map(key => [key, defaults[key]]))
 
 const saveSettings = () => save('settings', { ...settings, fullControl: false })
 
@@ -136,7 +140,7 @@ async function startScreen() {
     h('p.small', {}, 'The same number and the same decks give the same game again, for example to show somebody a mistake.'))
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
-  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, keptGame(),
+  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, keptGame(), firstGame(),
     h('div.rules', {}, h('div.fields', {}, cards, h('label', {}, 'Format ', format)), inWords),
     h('div.decks', {}, deckFields),
     h('div.fields', {},
@@ -246,6 +250,37 @@ function comingUp({ pictures }, decks) {
 /** The tokens that a card can make. */
 const tokensOf = card => [...JSON.stringify(card).matchAll(/"token":"([^"]+)"/g)].map(([, name]) => name)
 
+/** The way into a game that explains itself, or null if no pack has decks for it. */
+function firstGame() {
+  const found = Object.entries(packs).find(([, p]) => p.first)
+  if (!found) return null
+  const [id, pack] = found
+  const problem = h('p.problem', { role: 'alert' })
+  const go = h('button', { type: 'button', onclick: begin }, 'Play a first game with help')
+  return h('section.kept.help', { 'aria-label': 'For new players' },
+    h('p', {}, h('strong', {}, 'New to this game?'), ' Play against an easy deck. Every step is explained when it comes up.'),
+    problem, h('div.buttons', {}, go))
+
+  async function begin() {
+    problem.textContent = ''
+    go.disabled = true
+    go.textContent = 'Loading cards…'
+    try {
+      const setup = await withCards(pack, () => {
+        const [mine, theirs] = [pack.first.mine, pack.first.theirs].map(list => JSON.parse(engine.parseDeck(list)))
+        const name = saved('start')?.name?.trim() || 'Player'
+        const setup = { format: 'open', seats: [{ name, deck: mine }, { name: 'Robin', deck: theirs, bot: JSON.parse(engine.bots())[0] }] }
+        return { ...setup, seed: goodStart(engine, setup, crypto.getRandomValues(new Uint16Array(1))[0]) }
+      })
+      await play(setup, id, undefined, null, [])
+    } catch (e) {
+      problem.textContent = e.message
+      go.disabled = false
+      go.textContent = 'Play a first game with help'
+    }
+  }
+}
+
 /** The game that the player has not finished, with a button to go on, or null. */
 function keptGame() {
   const game = saved('game')
@@ -275,7 +310,7 @@ function keptGame() {
     go.disabled = true
     go.textContent = 'Loading cards…'
     try {
-      await play(record.setup, game.pack, game.guest, game.record)
+      await play(record.setup, game.pack, game.guest, game.record, game.lessons)
     } catch (e) {
       console.warn('The game does not go on:', e)
       problem.textContent = e.refused ? 'This game was played with another version of the rules, so it can\'t go on with this one.' : e.message
@@ -288,8 +323,9 @@ function keptGame() {
 /**
  * Starts a game, or goes on with `record`, which has a setup of its own.
  * guest: the id of the player from outside the engine who plays instead of the bots, if any.
+ * lessons: for a game that explains itself, what the player has read already, see guide.js.
  */
-async function play(setup, pack, guest, record = null) {
+async function play(setup, pack, guest, record = null, lessons = null) {
   const { seats, seed } = setup
   const guests = {}
   const before = root.firstElementChild
@@ -319,17 +355,21 @@ async function play(setup, pack, guest, record = null) {
   }
   let table
   let kept
+  const guide = lessons && new Guide(lessons)
+  // It asks at the usual moments, whatever the player set for other games.
+  const rules = guide ? { ...settings, ...usual, fullControl: false } : settings
   /** Keeps the game in the browser for as long as the player can go on with it. */
   const keep = ({ state: { view, revision }, game, watching }) => {
     if (view.result || (view.players[0].lost && !watching)) return save('game', null)
     if (kept === revision) return
     kept = revision
-    save('game', { pack, guest, at: Date.now(), record: game.record() })
+    save('game', { pack, guest, at: Date.now(), record: game.record(), ...(guide && { lessons: [...guide.seen] }) })
   }
   settings.fullControl = false
   view = new View(root, {
     looks,
-    onSettings: saveSettings,
+    guide,
+    onSettings: guide ? undefined : saveSettings,
     onLeave() {
       table.close()
       save('game', null)
@@ -339,7 +379,7 @@ async function play(setup, pack, guest, record = null) {
     onSave: () => saveRecord(view, table.game.record(), seed),
   })
   try {
-    table = new Table(engine, setup, settings, t => { view.draw(t); keep(t) }, guests, record)
+    table = new Table(engine, setup, rules, t => { view.draw(t); keep(t) }, guests, record)
   } catch (e) {
     view.destroy()
     for (const g of Object.values(guests)) g.close?.()
