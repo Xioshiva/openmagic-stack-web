@@ -1,5 +1,6 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { CardSearch } from './card-search.js'
 import { DeckField, OWN } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
@@ -95,10 +96,11 @@ async function startScreen() {
   if (!waiting.isConnected) return
 
   const read = text => readList(pack, text, chosen.id)
+  const find = deck => new CardSearch({ pack, formats, format: chosen.id, deck }).open()
   const fields = [['Your deck', 'mine'], ["The bot's deck", 'theirs']].map(([label, name]) =>
-    new DeckField({ label, name, rows: 12, read, own: last[`${name}-list`], leader: last[`${name}-leader`] }))
+    new DeckField({ label, name, rows: 12, read, find, own: last[`${name}-list`], leader: last[`${name}-leader`] }))
   const [mine, theirs] = fields
-  const deckFields = fields.map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.led, d.told))
+  const deckFields = fields.map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.finder, d.led, d.told))
   const opponents = h('select', { name: 'opponents' })
   const inWords = h('p.small', { role: 'status' })
   const showFormat = () => {
@@ -393,6 +395,12 @@ class RoomCards {
   async pictures(list) {
     await ready
     return withCards(this.packs[0], () => comingUp(this.packs[0], [JSON.parse(engine.importDeck(list)).deck]))
+  }
+
+  /** Opens the search for cards to put into a deck, see DeckField. */
+  async search(format, deck) {
+    await ready
+    return new CardSearch({ pack: this.packs[0], formats: this.online.welcome.formats, format, deck }).open()
   }
 }
 

@@ -46,6 +46,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
   categories. Below the field, the page says what it read. In formats with a commander, choose there which card
   of your list leads the deck. It can't load a deck from a link, because browsers
   let a page read other websites only if those allow it.
+- **Find cards** looks through all cards by words, colours, type, cost and format, and puts them into the deck.
+  In formats with a commander it can show only those that fit yours. It looks at the texts of the engine, which
+  say "draw 2" where a printed card says "draw two cards"; it understands common words of both.
 - When you scry or surveil, or put several cards back into a library, drag the cards into the
   order you like, or down to the bottom or the graveyard, and confirm once. The buttons under
   the cards do the same, and so do the arrow keys.
@@ -116,6 +119,7 @@ the voice channel. Then nobody has to turn on anything.
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
 | `voice.js` | Measures how loud somebody speaks |
 | `decks.js` | Asks the engine about a pack: its formats, its ready-made decks, and lists that somebody pasted |
+| `card-search.js` | The window that finds cards and puts them into a deck. The engine does the search |
 | `deck-field.js` | Draws the choice of a deck, on the start page and in a room |
 | `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |
 | `storage.js` | What the browser remembers |

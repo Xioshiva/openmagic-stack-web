@@ -1,6 +1,7 @@
 // Where somebody chooses a ready-made deck or writes their own list, for the start page and for a room.
 import { adviceFor, wordsFor } from './deck-import.js'
-import { h } from './view.js'
+import { withCard } from './decks.js'
+import { ask, h } from './view.js'
 
 /** The value of the menu entry for a list of one's own. */
 export const OWN = 'own'
@@ -18,16 +19,17 @@ export function deckOptions(decks, last) {
   }) : entries(packs[0]), h('option', { value: OWN }, last)]
 }
 
-/** Its parts are elements to put on a page: `select`, `list`, `led` (the choice of a commander) and `told`. */
+/** Its parts are elements to put on a page: `select`, `list`, `led` (the choice of a commander), `told`, and `finder`, a button. */
 export class DeckField {
   /**
    * own: a list that the player wrote earlier. Without it, their own list starts as the deck that was shown.
    * leader: the commander that they chose for it.
    * read(text): what a list says, see readList in decks.js. If it fails, the list goes on as it is written.
+   * find(field): opens a search for cards to put into the deck.
    * onChange(): called when the player changes something.
    */
-  constructor({ label, name, rows, own, leader, read, onChange = () => {} }) {
-    Object.assign(this, { label, name, own, read, wanted: leader })
+  constructor({ label, name, rows, own, leader, read, find, onChange = () => {} }) {
+    Object.assign(this, { label, name, own, read, onChange, wanted: leader })
     this.decks = []
     this.select = h('select', { name, 'aria-label': label, onchange: () => { this.show(); onChange() } })
     this.list = h('textarea', {
@@ -40,6 +42,7 @@ export class DeckField {
     this.leader = h('select', { name: `${name}-leader`, onchange: () => { this.wanted = this.leader.value; this.tell(); onChange() } })
     this.led = h('label.led', { hidden: true }, 'Commander ', this.leader)
     this.told = h('p.small', { role: 'status' })
+    this.finder = h('button.quiet', { type: 'button', onclick: () => find(this) }, 'Find cards')
   }
 
   /** The ready-made deck that is chosen, if any. */
@@ -103,5 +106,22 @@ export class DeckField {
     if (advice) throw new Error(advice)
     const found = await this.look()
     return { name: '', list: (this.ledWay(found) ?? found)?.list ?? text }
+  }
+
+  /** The deck as the engine writes it, or what the player wrote if it can't be read. */
+  async plain() {
+    return this.take().then(deck => deck.list, () => this.list.value)
+  }
+
+  /** Puts cards into the main deck, or takes them out of it. A ready-made deck becomes the player's own list then. */
+  async change(card, by) {
+    const { known, own } = this
+    if (known && own?.trim() && own.trim() !== known.list.trim() && !await ask('Replace your own list?',
+      `You have a list of your own. If you change "${known.name}", that becomes your list instead.`, [['Replace it', true]])) return
+    this.own = withCard(await this.plain(), card, by)
+    this.select.value = OWN
+    this.show()
+    await this.look()
+    this.onChange()
   }
 }

@@ -51,3 +51,40 @@ export function formatInWords({ min_main, max_main, max_copies, commander, leade
     min_players === max_players ? `${max_players} players` : `${min_players} to ${max_players} players`,
   ].filter(Boolean).join(', ')
 }
+
+// A plain list, as the engine writes it: "4 Forest", with headings such as "Sideboard" before the other parts.
+const heading = /^(commander|deck|companion|sideboard|attractions|stickers)\s*$/i
+
+/** The lines of a plain list: [{part, n, name}], where `part` is the heading above. Empty lines and headings have no name. */
+function linesOf(list) {
+  let part = 'deck'
+  return list.split('\n').map(text => {
+    const title = text.trim().match(heading)
+    if (title) part = title[1].toLowerCase()
+    const [, n, name] = text.trim().match(/^(\d+) (.+)$/) ?? []
+    return { text, part, name, n: Number(n) }
+  })
+}
+
+/** How many of a card are in a plain list, in all its parts. */
+export const cardsIn = (list, name) => linesOf(list).reduce((sum, line) => sum + (line.name === name ? line.n : 0), 0)
+
+/** The commanders in a plain list. */
+export const leadersOf = list => linesOf(list).flatMap(l => (l.part === 'commander' && l.name ? [l.name] : []))
+
+/** The list with more of a card in the main deck, or with fewer of it. */
+export function withCard(list, name, by) {
+  const lines = linesOf(list)
+  const main = lines.filter(l => l.part === 'deck')
+  const old = (by < 0 ? [...main, ...lines] : main).find(l => l.name === name)
+  if (old) {
+    const n = Math.max(0, old.n + by)
+    return lines.flatMap(l => (l !== old ? [l.text] : n ? [`${n} ${name}`] : [])).join('\n')
+  }
+  if (by < 0) return list
+  const last = main.findLastIndex(l => l.name || l.text.trim())
+  const line = `${by} ${name}`
+  if (last < 0) return [line, ...lines.map(l => l.text)].join('\n').trim()
+  const at = lines.indexOf(main[last]) + 1
+  return lines.map(l => l.text).toSpliced(at, 0, line).join('\n')
+}

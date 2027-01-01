@@ -4,7 +4,7 @@ import { DeckField, deckOptions } from './deck-field.js'
 import { Online } from './online.js'
 import { sentence } from './online-table.js'
 import { save, saved, tabStorage } from './storage.js'
-import { h } from './view.js'
+import { ask, h } from './view.js'
 
 const CREDIT = 'Unofficial fan project, not affiliated with Wizards of the Coast.'
 
@@ -51,19 +51,6 @@ export function copyButton(label, text) {
 
 /** A button loses the focus while it is disabled. Gives it back, unless the player went on to something else. */
 export const refocus = button => { if (document.activeElement === document.body) button.focus({ preventScroll: true }) }
-
-/** Asks in a dialog. `answers` are pairs of a label and a value. Resolves to the value, or null without an answer. */
-export function ask(title, text, answers) {
-  return new Promise(done => {
-    let answer = null
-    const box = h('dialog', { onclose: () => { box.remove(); done(answer) } },
-      h('h2', {}, title), h('p', {}, text),
-      h('div.buttons', {}, answers.map(([label, value]) => h('button', { type: 'button', onclick: () => { answer = value; box.close() } }, label)),
-        h('button.main', { type: 'button', autofocus: true, onclick: () => box.close() }, 'Cancel')))
-    document.body.append(box)
-    box.showModal()
-  })
-}
 
 /** The code in what somebody typed or pasted, which can be a whole link. */
 const codeIn = text => new URLSearchParams(text.split('#')[1] ?? '').get('room') ?? text
@@ -181,6 +168,7 @@ export class Lobby {
     this.deck = new DeckField({
       label: 'Your deck', name: 'deck', rows: 9, own: saved('online-deck')?.own ?? '',
       read: text => cards.read(text, online.room.options.format), onChange: () => this.changeDeck(),
+      find: deck => cards.search(online.room.options.format, deck),
     })
     this.problems = h('ul.problem', { role: 'alert' })
     this.ready = h('button', { type: 'button', onclick: () => this.getReady() })
@@ -207,7 +195,7 @@ export class Lobby {
           h('button.quiet', { type: 'button', onclick: onLeave }, 'Leave the room'))),
       h('div.main-part', {},
         h('section', {}, this.seats, this.bots),
-        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck.select, this.ready), this.problems, this.deck.list, this.deck.led, this.deck.told),
+        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck.select, this.ready), this.problems, this.deck.list, this.deck.finder, this.deck.led, this.deck.told),
         this.rules,
         h('div.fields.go', {}, this.start, this.waits), this.problem),
       h('aside', {}, chat, voice))

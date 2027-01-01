@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
-import { formatInWords, readList, readyDecks, withCards } from './decks.js'
+import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
 import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -153,6 +154,34 @@ for (const [id, pack] of Object.entries(packs)) {
 }
 for (const words of [/ attacked you with /, / cast .*; attacked /, /^You lost \d+ life/, / used /]) assert(told.some(l => words.test(l)), words)
 assert.equal((await readyDecks(packs.real, 'sixty_card'))[0].name, packs.real.easy[0])
+// The card search, and cards that it puts into a list.
+{
+  const plain = 'Commander\n1 Krenko, Mob Boss\n\nDeck\n30 Mountain\n1 Shock\n\nSideboard\n1 Shock\n'
+  assert.deepEqual(leadersOf(plain), ['Krenko, Mob Boss'])
+  assert.equal(cardsIn(plain, 'Shock'), 2)
+  assert.equal(withCard(plain, 'Shock', 3), plain.replace('1 Shock', '4 Shock'))
+  assert.equal(withCard(plain, 'Opt', 1), plain.replace('1 Shock\n', '1 Shock\n1 Opt\n'))
+  // First those of the main deck go, then the others.
+  const fewer = withCard(plain, 'Shock', -1)
+  assert.equal(fewer, plain.replace('1 Shock\n', ''))
+  assert.equal(cardsIn(withCard(fewer, 'Shock', -1), 'Shock'), 0)
+  assert.equal(withCard(plain, 'Opt', -1), plain)
+  assert.equal(withCard('', 'Opt', 2), '2 Opt')
+  assert.equal(withCard('4 Shock', 'Opt', 2), '4 Shock\n2 Opt')
+  assert.equal(withCard('Commander\n1 Krenko, Mob Boss\n\nDeck\n', 'Opt', 1), 'Commander\n1 Krenko, Mob Boss\n\nDeck\n1 Opt\n')
+
+  const all = { words: '', type: '', cost: '', colors: [], match: 'any', format: '', leader: false, identity: null }
+  const find = query => withCards(packs.real, () => JSON.parse(engine.searchCards(json(queryOf({ ...all, ...query })))))
+  assert.equal((await find({})).cards.length, 50)
+  assert.equal((await find({ words: 'lightning bolt' })).cards[0].name, 'Lightning Bolt')
+  const costly = await find({ type: 'Creature', colors: ['R', 'G'], match: 'all', cost: '7' })
+  assert(costly.total > 3 && costly.cards.every(c => c.mana_value >= 7 && c.colors.includes('R') && c.colors.includes('G') && c.types.includes('Creature')))
+  assert((await find({ colors: ['C'] })).cards.every(c => !c.colors.length))
+  assert((await find({ cost: '2', format: 'pauper' })).cards.every(c => c.mana_value === 2))
+  assert((await find({ leader: true, format: 'commander', words: 'krenko' })).cards.some(c => c.identity.join() === 'R'))
+  assert((await find({ identity: ['R'] })).cards.every(c => c.identity.every(x => x === 'R')))
+}
+
 // The cards of one pack with the formats of another, as on a server that has both: none of them is allowed in Modern.
 assert.equal((await readyDecks(packs.starter, 'modern', packs.real)).length, 0)
 assert.notEqual((await readyDecks(packs.starter, 'sixty_card', packs.real)).length, 0)
