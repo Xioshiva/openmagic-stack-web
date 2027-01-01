@@ -1,0 +1,470 @@
+// A room on a server from taking a seat to leaving it: the lobby, the game, and what
+// belongs to both, such as the chat. Names and chat come from strangers. h() never reads text as HTML.
+import { definitionOf } from './game.js'
+import { ask, copyButton, Lobby, refocus, signsOf } from './lobby.js'
+import { OnlineTable, sentence } from './online-table.js'
+import { packs } from './packs/index.js'
+import { findPictures, findTokens } from './pictures.js'
+import { saved } from './storage.js'
+import { h, pictureKey, View } from './view.js'
+import { listen, whyNot } from './voice.js'
+
+/** The server lets a host help somebody who is here only after two minutes. */
+const LONG = 121_000
+const wait = ms => new Promise(done => setTimeout(done, ms))
+const time = ms => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
+
+export class OnlinePage {
+  /**
+   * online: a connection that has a seat, or that comes back to one.
+   * settings, onStops: as for the view. saveRecord(view, record) gives the player a file.
+   * onEnd(why): called when the seat is gone, with a text for the player or ''.
+   */
+  constructor(root, online, { settings, onStops, saveRecord, onEnd }) {
+    Object.assign(this, { online, settings, onStops, saveRecord, onEnd })
+    /** How loud everybody speaks, by seat. */
+    this.levels = []
+    this.banner = h('div.banner', { role: 'status', hidden: true })
+    this.chat = new Chat(online, () => this.game?.showUnread())
+    this.voice = new VoiceBox(online, level => this.speaks(online.room?.you, level))
+    this.place = h('div.place', {}, h('p.notice', {}, 'One moment…'))
+    this.element = h('div.session', {}, this.banner, this.place)
+    root.replaceChildren(this.element)
+    this.ends = [
+      online.on('room', room => this.show(room)),
+      online.on('status', status => this.showStatus(status)),
+      online.on('voice', ({ seat, level }) => this.speaks(seat, level)),
+      online.on('problem', e => this.chat.note(`${sentence(e)}.`)),
+    ]
+    this.clock = setInterval(() => this.tick(), 250)
+    if (online.room) this.show(online.room)
+  }
+
+  show(room) {
+    this.levels.length = room.seats.length
+    if (room.phase === 'playing' && this.game?.number !== room.game) {
+      this.game?.close()
+      this.lobby = null
+      this.game = new OnlineGame(this, room)
+    } else if (!this.game && !this.lobby) {
+      this.lobby = new Lobby(this.online, { chat: this.chat.element, voice: this.voice.element, onLeave: () => this.leave() })
+      this.place.replaceChildren(this.lobby.element)
+    }
+    this.voice.update(room)
+    this.lobby?.update(room)
+    this.game?.update(room)
+    this.levels.forEach((level, seat) => this.speaks(seat, level))
+  }
+
+  /** From the end of a game back to the room. */
+  toLobby() {
+    this.game.close()
+    this.game = null
+    this.show(this.online.room)
+  }
+
+  /** Shows at the names of a seat how loud somebody speaks there. */
+  speaks(seat, level) {
+    this.levels[seat] = level
+    for (const name of this.element.querySelectorAll(`[data-voice="${seat}"]`)) {
+      name.classList.toggle('speaks', level > 0)
+      name.style.setProperty('--level', level)
+    }
+  }
+
+  tick() {
+    this.game?.showClock()
+    const { state, until } = this.online.status
+    if (state === 'waiting') this.banner.firstChild.textContent = `The connection is lost. Trying again in ${Math.max(0, Math.ceil((until - Date.now()) / 1000))} s. `
+  }
+
+  showStatus({ state, why }) {
+    const again = label => h('button', { type: 'button', onclick: () => this.online.comeBack().catch(() => {}) }, label)
+    const out = () => h('button.quiet', { type: 'button', onclick: () => this.end('') }, 'Leave')
+    this.banner.hidden = state === 'open'
+    if (state === 'connecting') this.banner.replaceChildren('Connecting…')
+    if (state === 'waiting') {
+      this.banner.replaceChildren('', again('Try now'))
+      this.tick()
+    }
+    if (state !== 'closed') return
+    // The goodbye or the error says that the seat is gone.
+    if (!this.online.seat) return this.end(why?.code === 'left' ? '' : `${sentence(why)}.`)
+    if (why?.code === 'taken_over') return this.banner.replaceChildren('You play at this seat in another window now. ', again('Play here instead'), out())
+    this.banner.replaceChildren(`${why ? sentence(why) : 'There is no connection'}. `, again('Try again'), out())
+  }
+
+  async leave() {
+    const { room } = this.online
+    const me = this.game?.table.state?.view.players[this.game.table.state.view.viewer]
+    if (room?.phase === 'playing') {
+      const out = me?.lost
+      const answer = await ask('Leave the game?', out ? 'You are out of this game. You can stay and watch.'
+        : 'Whoever leaves concedes the game and gives up their seat.',
+      [...(out ? [] : [['Concede and stay in the room', 'concede']]), ['Leave for good', 'leave']])
+      if (answer === 'concede') return this.game?.table.concede()
+      if (!answer) return
+    }
+    await this.online.leave()
+    // Without a connection, the server did not hear it, and there is no goodbye.
+    this.end('')
+  }
+
+  end(why) {
+    if (this.ended) return
+    this.ended = true
+    clearInterval(this.clock)
+    for (const end of this.ends) end()
+    this.game?.close()
+    this.voice.stop()
+    this.online.forget()
+    this.online.close()
+    this.onEnd(why)
+  }
+}
+
+// ---- The game ----
+
+/** What the view needs to know about cards: definitions from the server, and pictures as they come up. */
+class ServerCards {
+  constructor(online, onNew) {
+    this.online = online
+    this.onNew = onNew
+    this.pictures = new Map()
+    this.credit = packs.real?.credit
+    this.printings = Object.assign({}, ...Object.values(packs).map(p => p.pictures?.printings))
+    this.known = new Map()
+    this.wanted = new Map()
+    this.definition = number => definitionOf(number, front => this.known.get(front) ?? unknown)
+  }
+
+  async learn(numbers) {
+    const fronts = [...numbers].map(n => n & 0xfffffff).filter(n => n < 0xffffff0 && !this.known.has(n))
+    if (!fronts.length) return
+    await this.online.cards(fronts)
+    for (const n of fronts) {
+      const card = tidy(this.online.definitions.get(n))
+      this.known.set(n, card)
+      if (card.name) this.wanted.set(pictureKey(card), card)
+    }
+    this.findPictures()
+  }
+
+  /** Looks for the pictures of a deck list before its cards come up. */
+  expect(list) {
+    for (const [, name] of list.matchAll(/^\s*\d+x?\s+(.+?)\s*$/gm)) this.wanted.set(name, { name })
+    this.findPictures()
+  }
+
+  async findPictures() {
+    if (this.busy) return
+    this.busy = true
+    try {
+      while (this.wanted.size && !this.closed) {
+        const batch = [...this.wanted].filter(([key]) => !this.pictures.has(key)).slice(0, 75)
+        const cards = batch.filter(([, c]) => !c.token)
+        const tokens = batch.filter(([, c]) => c.token)
+        if (!batch.length) this.wanted.clear()
+        for (const [key] of batch) this.wanted.delete(key)
+        const found = cards.length ? await findPictures(cards.map(([key, { name, faces }]) =>
+          ({ key, name, set: this.printings[name], faces: faces?.map(f => f.name) }))) : []
+        for (const [key, picture] of found) {
+          this.pictures.set(key, picture)
+          new Image().src = picture.url
+        }
+        if (found.size) this.onNew()
+        if (tokens.length) await findTokens(tokens.map(([key, card]) => ({ key, card })), this.pictures)
+        if (tokens.length) this.onNew()
+        this.failed = false
+        // Scryfall asks for a pause between questions.
+        await wait(500)
+      }
+    } catch (e) {
+      console.warn('No card pictures:', e)
+      this.failed = true
+      this.onNew()
+    } finally {
+      this.busy = false
+    }
+  }
+}
+
+const unknown = { name: '', types: [] }
+
+/** A definition from the server without its empty fields, and with what the view counts on. */
+function tidy(card) {
+  const { name, types, faces, ...rest } = card ?? {}
+  const sides = Array.isArray(faces) && faces.length ? { faces: faces.map(tidy) } : {}
+  return {
+    ...Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== null)), ...sides,
+    name: typeof name === 'string' ? name : '', types: Array.isArray(types) ? types : [],
+  }
+}
+
+class OnlineGame {
+  constructor(page, room) {
+    const { online, settings } = page
+    this.page = page
+    this.online = online
+    this.number = room.game
+    this.cards = new ServerCards(online, () => this.view.drawSoon())
+    this.cards.expect(saved('online-deck')?.list ?? '')
+    settings.fullControl = false
+
+    this.people = h('ul.people')
+    this.standIn = h('button.quiet', { type: 'button', onclick: () => this.letBot(online.room.you, this.table.watching ? null : online.welcome.bots[0]) })
+    this.voiceButton = h('button.quiet', { type: 'button', onclick: () => this.toggle('voicing') }, 'Voice')
+    this.chatButton = h('button.quiet', { type: 'button', onclick: () => this.toggle('chatting') }, 'Chat')
+    this.bar = h('header.bar', {}, h('span.small', { title: 'The code of this room' }, online.seat.room), this.people,
+      h('div.buttons', {}, this.standIn, this.voiceButton, this.chatButton, h('button.quiet', { type: 'button', onclick: () => page.leave() }, 'Leave')))
+    const table = h('div.place', {}, h('p.notice', {}, 'The cards are being dealt…'))
+    this.element = h('div.online', {}, this.bar, table, h('div.panel.for-voice', {}, page.voice.element), h('div.panel.for-chat', {}, page.chat.element))
+    page.place.replaceChildren(this.element)
+    // On a small screen, the chat would take too much from the log.
+    if (innerHeight >= 800 && innerWidth > 820) this.toggle('chatting')
+
+    this.view = new View(table, {
+      looks: this.cards, next: 'Back to the room',
+      onLeave: () => page.toLobby(),
+      onStops: () => { page.onStops(); this.table.sendSettings() },
+      onDraw: () => this.signs(),
+      onSave: () => online.record().then(record => page.saveRecord(this.view, JSON.stringify(record)), e => this.view.showText('The record did not come', `${sentence(e)}.`)),
+    })
+    this.table = new OnlineTable(online, settings, numbers => this.cards.learn(numbers), () => this.drawSoon())
+  }
+
+  /** With fast bots, several updates can come before the browser shows one of them. */
+  drawSoon() {
+    const { state } = this.table
+    document.title = state.view.result ? 'The game is over' : this.table.myTurnToChoose ? '● Your move' : pageTitle
+    if (this.waiting !== state.view.waiting_for) [this.waiting, this.since] = [state.view.waiting_for, Date.now()]
+    this.clockAt = performance.now()
+    this.frame ??= requestAnimationFrame(() => {
+      this.frame = null
+      if (this.closed) return
+      try {
+        this.view.draw(this.table)
+      } catch (e) {
+        console.error(e)
+        this.table.log.push('This page could not draw the game. Please load it again.')
+      }
+    })
+  }
+
+  update(room) {
+    const host = room.host === room.you
+    const { key } = document.activeElement?.dataset ?? {}
+    this.people.replaceChildren(...room.seats.map((s, i) => s.kind !== 'free' && h('li', { 'data-voice': i },
+      h(`strong.name.p${i}`, { title: s.name }, s.name),
+      signsOf(s),
+      h('time', { 'data-clock': i }),
+      host && i !== room.you && s.kind === 'player' && !s.left ? h('button.quiet', {
+        type: 'button', 'data-key': `bot ${i}`, 'data-help': i, title: s.stand_in ? `${s.name} decides again` : `A bot decides for ${s.name} until they come back`,
+        onclick: () => this.letBot(i, s.stand_in ? null : this.online.welcome.bots[0]),
+      }, s.stand_in ? 'Stop the bot' : 'Let a bot play') : null)).filter(Boolean))
+    if (key) this.people.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus()
+    const me = room.seats[room.you]
+    this.standIn.textContent = me.stand_in ? 'Decide myself again' : 'Let a bot play for me'
+    this.standIn.className = me.stand_in ? 'main' : 'quiet'
+    this.signs()
+    this.showClock()
+  }
+
+  /** Puts signs on the players at the table, too. The view draws these anew after every change. */
+  signs() {
+    const { room } = this.online
+    const { view } = this.table?.state ?? {}
+    this.standIn.hidden = room.phase !== 'playing' || Boolean(view?.players[view.viewer].lost)
+    for (const [i, s] of room.seats.entries()) {
+      const avatar = this.element.querySelector(`.avatar.p${i}`)
+      if (!avatar) continue
+      avatar.dataset.voice = i
+      avatar.querySelector('.sign')?.remove()
+      const [sign] = s.kind === 'player' ? signsOf(s) : []
+      // There is little room here. The bar says more.
+      if (sign) avatar.append(sign)
+      if (sign && s.stand_in) sign.textContent = 'bot'
+      this.page.speaks(i, this.page.levels[i] ?? 0)
+    }
+  }
+
+  async letBot(seat, bot) {
+    try {
+      await this.online.request('stand_in', { seat, bot })
+    } catch (e) {
+      this.page.chat.note(`${sentence(e)}.`)
+    }
+  }
+
+  /** Time runs on here until the next update. Also shows the host who keeps everybody waiting. */
+  showClock() {
+    const { room, update } = this.online
+    const waits = Date.now() - this.since > LONG
+    for (const button of this.people.querySelectorAll('[data-help]')) {
+      const s = room.seats[button.dataset.help]
+      button.hidden = s.connected && !(waits && this.waiting === Number(button.dataset.help)) || Boolean(s.stand_in && s.connected)
+    }
+    const clock = update?.clock
+    if (!clock || room.phase !== 'playing') return
+    const used = performance.now() - this.clockAt
+    for (const el of this.people.querySelectorAll('[data-clock]')) {
+      const seat = Number(el.dataset.clock)
+      const on = clock.seat === seat
+      const free = on ? Math.max(0, clock.free_ms - used) : 0
+      const reserve = Math.max(0, (clock.reserve_ms[seat] ?? 0) - (on ? Math.max(0, used - clock.free_ms) : 0))
+      el.textContent = free ? `${time(free)} + ${time(reserve)}` : time(reserve)
+      el.title = 'Time left. What is before the + comes back with every decision'
+      el.className = on ? (free + reserve < 15_000 ? 'on short' : 'on') : ''
+    }
+  }
+
+  // ---- Panels ----
+
+  toggle(name) {
+    const open = this.element.classList.toggle(name)
+    for (const [button, its] of [[this.voiceButton, 'voicing'], [this.chatButton, 'chatting']]) button.setAttribute('aria-expanded', this.element.classList.contains(its))
+    if (name === 'chatting') {
+      if (open) this.page.chat.opened()
+      this.showUnread()
+      if (!this.view) return
+      this.view.onResize()
+      if (open) this.page.chat.input.focus()
+    }
+  }
+
+  showUnread() {
+    const { chat } = this.page
+    if (this.element.classList.contains('chatting')) chat.unread = 0
+    this.chatButton.textContent = chat.unread ? `Chat (${chat.unread})` : 'Chat'
+    this.chatButton.className = chat.unread ? 'main' : 'quiet'
+  }
+
+  close() {
+    this.closed = true
+    this.cards.closed = true
+    document.title = pageTitle
+    this.table.close()
+    this.view.destroy()
+  }
+}
+
+const pageTitle = document.title
+
+// ---- Chat and voice ----
+
+class Chat {
+  /** onNew is called after each new line. */
+  constructor(online, onNew) {
+    this.unread = 0
+    this.lines = h('ol', { role: 'log', 'aria-label': 'Chat' })
+    this.input = h('input', { maxLength: 300, placeholder: 'Write to everybody', 'aria-label': 'Write to everybody', autocomplete: 'off', onkeydown: e => {
+      if (e.key === 'Enter' && !e.isComposing) send()
+      // Back to the game, where keys do something else.
+      if (e.key === 'Escape') this.input.blur()
+    } })
+    const send = async () => {
+      const text = this.input.value.trim()
+      if (!text) return
+      this.input.value = ''
+      try {
+        await online.request('say', { text })
+      } catch (e) {
+        this.input.value ||= text
+        this.note(`${sentence(e)}.`)
+      }
+    }
+    this.element = h('section.chat', {}, this.lines, h('div.search', {}, this.input, h('button', { type: 'button', onclick: send }, 'Send')))
+    online.chat.forEach(line => this.say(line))
+    // Whoever comes back gets the last lines again.
+    online.on('seated', () => { this.lines.replaceChildren(); this.again = true })
+    online.on('room', () => { this.again = false })
+    online.on('said', line => {
+      this.say(line)
+      if (!this.again && line.seat !== online.room?.you) this.unread++
+      onNew()
+    })
+  }
+
+  say({ seat, name, text }) {
+    this.add(h('li', {}, h(`strong.p${seat}`, {}, name), ' ', text))
+  }
+
+  add(line) {
+    const { lines } = this
+    const follows = lines.scrollHeight - lines.scrollTop - lines.clientHeight < 30
+    lines.append(line)
+    while (lines.children.length > 300) lines.firstChild.remove()
+    if (follows) this.opened()
+  }
+
+  /** Something from the page or the server, not from a player. */
+  note(text) {
+    this.add(h('li.small', {}, text))
+  }
+
+  opened() {
+    this.lines.scrollTop = this.lines.scrollHeight
+  }
+}
+
+class VoiceBox {
+  /** onLevel(level): how loud the player here speaks. */
+  constructor(online, onLevel) {
+    this.online = online
+    this.onLevel = onLevel
+    const problem = whyNot()
+    this.switch = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': false, disabled: Boolean(problem), onclick: () => this.toggle() }, h('i'), 'Show others when I speak')
+    this.problem = h('p.problem', { role: 'alert' })
+    this.key = h('div.key', { hidden: true }, h('button.quiet', { type: 'button', onclick: () => this.showKey() }, 'Key for a voice program'))
+    this.element = h('section.voice', {}, this.switch,
+      h('p.small', {}, 'Nobody hears you through this page. It is for people who talk in another program meanwhile, and shows everybody here who is speaking. Only a number for how loud you are leaves your browser, never the sound.'),
+      problem ? h('p.small', {}, problem) : null, this.problem, this.key)
+  }
+
+  update(room) {
+    this.key.hidden = room.host !== room.you
+  }
+
+  async toggle() {
+    this.problem.textContent = ''
+    if (this.end) return this.stop()
+    this.switch.disabled = true
+    try {
+      this.end = await listen(level => {
+        this.online.voice(level)
+        this.onLevel(level)
+      }, () => this.stop())
+      this.switch.setAttribute('aria-checked', true)
+    } catch (e) {
+      this.problem.textContent = e.message
+    }
+    this.switch.disabled = false
+    refocus(this.switch)
+  }
+
+  stop() {
+    if (!this.end) return
+    this.end()
+    this.end = null
+    this.switch.setAttribute('aria-checked', false)
+    this.online.voice(0)
+    this.onLevel(0)
+  }
+
+  /** For a program of the host's own that knows who speaks. */
+  async showKey() {
+    this.problem.textContent = ''
+    try {
+      const key = await this.online.voiceKey()
+      const all = { Server: this.online.url, Room: this.online.seat.room, Key: key }
+      const text = Object.entries(all).map(([name, value]) => `${name}: ${value}`).join('\n')
+      this.key.replaceChildren(
+        h('p.small', {}, 'For a program of yours, such as a Discord bot, that hears the voice channel and tells the server who speaks. Show the key to nobody else. A new one turns this one out.'),
+        h('textarea', { readOnly: true, rows: 3, value: text, 'aria-label': 'For the voice program', onfocus: e => e.target.select() }),
+        h('div.buttons', {}, copyButton('Copy', () => text), h('button.quiet', { type: 'button', onclick: () => this.showKey() }, 'New key')))
+      refocus(this.key.querySelector('button'))
+    } catch (e) {
+      this.problem.textContent = `${sentence(e)}.`
+    }
+  }
+}

@@ -1,8 +1,12 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
-import { steps, Table } from './game.js'
+import { definitionOf, steps, Table } from './game.js'
+import { connect, joinScreen } from './lobby.js'
+import { rememberedSeat } from './online.js'
+import { OnlinePage } from './online-page.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens } from './pictures.js'
+import { save, saved, tabStorage } from './storage.js'
 import { h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
@@ -10,24 +14,36 @@ const settings = { stops: 'useful', stopAt: savedStops(), fullControl: false, au
 const OWN = 'own'
 let packId = Object.keys(packs)[0]
 let players = {}
+/** Resolves when the engine is loaded. */
+let ready
 
 /** The steps that the player marked in earlier games. */
 function savedStops() {
-  let saved
-  try {
-    saved = JSON.parse(localStorage.getItem('stops'))
-  } catch {
-    // Some previews have no storage. Then the stops last until the page is closed.
-  }
+  const marked = saved('stops')
   const known = list => steps.filter(s => Array.isArray(list) && list.includes(s))
-  return { mine: known(saved?.mine), theirs: known(saved?.theirs) }
+  return { mine: known(marked?.mine), theirs: known(marked?.theirs) }
 }
 
-function saveStops() {
+const saveStops = () => save('stops', settings.stopAt)
+
+/** The buttons that change between the two start screens. */
+const modes = now => h('nav.modes', { 'aria-label': 'How to play' }, [
+  ['alone', 'Play against bots', aloneScreen], ['together', 'Play with others', () => togetherScreen()],
+].map(([id, label, show]) => h('button', {
+  type: 'button', ...(id === now && { 'aria-current': 'page' }),
+  onclick: async () => {
+    await show()
+    root.querySelector('.modes [aria-current]')?.focus()
+  },
+}, label)))
+
+async function aloneScreen() {
   try {
-    localStorage.setItem('stops', JSON.stringify(settings.stopAt))
-  } catch {
-    // See savedStops.
+    await ready
+    startScreen()
+  } catch (e) {
+    root.replaceChildren(h('div.start', {}, modes('alone'),
+      h('p', {}, `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`)))
   }
 }
 
@@ -60,7 +76,7 @@ function startScreen() {
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
   const form = h('form.start', { onsubmit: e => e.preventDefault() },
-    h('h1', {}, 'OpenMagic Stack test table'),
+    h('h1', {}, 'OpenMagic Stack test table'), modes('alone'),
     h('p', {}, 'Play against bots. The rules come from the engine; this page only draws them.'),
     h('label.wide', {}, 'Cards ', pick('pack', Object.entries(packs).map(([id, p]) => [id, p.name]), packId, {
       onchange: e => { packId = e.target.value; startScreen() },
@@ -135,13 +151,7 @@ async function findLooks(pack, decks) {
     if (!known.has(name)) known.set(name, JSON.parse(engine.card(name)))
     return known.get(name)
   }
-  // The highest bits say which face is up: 0 is the card itself, 1 the first of its `faces`.
-  const definition = number => {
-    // The last sixteen numbers stand for face-down cards, see `FaceDown::card`.
-    if ((number & 0xfffffff) >= 0xffffff0) return { name: '', types: ['creature'], power: 2, toughness: 2, text: 'Face down.' }
-    const card = read(names[number & 0xfffffff])
-    return card.faces?.[(number >>> 28) - 1] ?? card
-  }
+  const definition = number => definitionOf(number, front => read(names[front]))
   const looks = { definition, credit: pack.credit, pictures: new Map() }
   if (!pack.pictures) return looks
 
@@ -184,13 +194,7 @@ function play(setup, looks, guests) {
       view.destroy()
       startScreen()
     },
-    onSave() {
-      // Such previews also forbid downloads.
-      if (self !== top) return view.showText('Copy this record of the game', table.game.record())
-      const url = URL.createObjectURL(new Blob([table.game.record()], { type: 'application/json' }))
-      h('a', { href: url, download: `game-${setup.seed}.json` }).click()
-      setTimeout(() => URL.revokeObjectURL(url), 1000)
-    },
+    onSave: () => saveRecord(view, table.game.record(), setup.seed),
   })
   try {
     table = new Table(engine, setup, settings, t => view.draw(t), guests)
@@ -202,6 +206,44 @@ function play(setup, looks, guests) {
   looks.more?.then(() => view.drawSoon())
 }
 
+/** Gives the player a file that replays a game. */
+function saveRecord(view, record, name) {
+  // Previews in other apps also forbid downloads.
+  if (self !== top) return view.showText('Copy this record of the game', record)
+  const url = URL.createObjectURL(new Blob([record], { type: 'application/json' }))
+  h('a', { href: url, download: `game-${name}.json` }).click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// ---- Playing with others ----
+
+/** problem: why the player is here again, or ''. */
+function togetherScreen(problem = '') {
+  root.replaceChildren(joinScreen({ modes: modes('together'), problem, onSeat: takeSeat }))
+}
+
+/** online: a connection that has a seat, or that comes back to one. */
+function takeSeat(online) {
+  // The code of the room did its work, and the same link should work again later.
+  if (location.hash) history.replaceState(history.state, '', '#')
+  return new OnlinePage(root, online, { settings, onStops: saveStops, saveRecord, onEnd: togetherScreen })
+}
+
+/** The room in the address of this page, or null. */
+const invitation = () => new URLSearchParams(location.hash.slice(1)).get('room')
+
+/** Goes back to the seat that this tab had before the page was loaded again. */
+function comeBack() {
+  const seat = rememberedSeat(tabStorage)
+  const invited = invitation()
+  if (!seat || invited && invited !== seat.room) return false
+  const online = connect(seat.address)
+  takeSeat(online)
+  // The page shows what happens, and tries again.
+  online.resume(seat).catch(() => {})
+  return true
+}
+
 /**
  * Loads the engine and shows the start screen.
  *
@@ -211,10 +253,12 @@ function play(setup, looks, guests) {
  */
 export async function start(options = {}) {
   players = options.players ?? {}
-  try {
-    await init(globalThis.RULES_WASM && { module_or_path: await globalThis.RULES_WASM })
-    startScreen()
-  } catch (e) {
-    root.replaceChildren(h('p.notice', {}, `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`))
-  }
+  ready = Promise.resolve(globalThis.RULES_WASM).then(wasm => init(wasm && { module_or_path: wasm }))
+  // aloneScreen tells what is wrong. A game on a server does not need the engine here.
+  ready.catch(() => {})
+  // A link can also be opened in a tab that shows the start screen already.
+  addEventListener('hashchange', () => { if (invitation() && root.querySelector('.start')) togetherScreen() })
+  if (comeBack()) return
+  if (invitation()) togetherScreen()
+  else await aloneScreen()
 }
