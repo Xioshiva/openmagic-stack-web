@@ -119,6 +119,27 @@ export function autoChoice(state, settings, skip) {
   return useful.includes(view.step) ? undefined : pass
 }
 
+/** A player or a permanent, as a key for the shares of `toShare`. */
+export const placeOf = ({ player, object }) => (player === undefined ? object : `p${player}`)
+
+/**
+ * Moves one damage to this place (by: 1) or away from it (by: -1). The other side of that is whoever can spare it
+ * best, or needs it most. Returns the new shares, or null if the rules don't allow them.
+ */
+export function shift({ to, need, over }, shares, place, by) {
+  const others = to.filter(p => p !== place)
+  const spare = p => (need.has(p) ? shares.get(p) - need.get(p) : Infinity)
+  const order = others.toSorted((a, b) => (spare(a) === spare(b) ? 0 : spare(b) - spare(a)))
+  const [from, where] = by > 0
+    ? [order.find(p => shares.get(p)), place]
+    : [place, others.find(p => spare(p) < 0) ?? others.find(p => !need.has(p)) ?? order.at(-1)]
+  if (!from || !where || !shares.get(from)) return null
+  const moved = new Map(shares).set(from, shares.get(from) - 1).set(where, shares.get(where) + 1)
+  // Nothing gets past the creatures in the way before each of them has what destroys it.
+  const past = over || to.some(p => !need.has(p) && moved.get(p))
+  return past && [...need].some(([p, n]) => moved.get(p) < n) ? null : moved
+}
+
 /** What the view can ask a table, whether the game runs on this computer or on a server. */
 export class AnyTable {
   withNames(text, names = this.state.names) {
@@ -351,6 +372,59 @@ export class AnyTable {
   /** Answers `toOrder` with the ids of all these cards: what stays on top, from the top down, and what goes away. */
   putBack(top, away = []) {
     return this.answerAll(this.inOrder(top, away))
+  }
+
+  /**
+   * The combat damage that the player shares out, or null: {from, total, to, need, usual, over}. `to` are the places that
+   * can get some (see placeOf), `need` says how much destroys each creature, and `usual` has the shares that most
+   * players want, by place. With `over`, some has gone past the creatures already.
+   */
+  get toShare() {
+    if (!this.myTurnToChoose) return null
+    const { decision, view } = this.state
+    const [kind, { attacker: from, to: next, remaining: total }] = kindOf(decision)
+    if (kind !== 'assign_damage') return null
+    const numbers = decision.options.map(o => o.choice.number)
+    const card = id => view.battlefield.find(c => c.id === id)
+    const attack = view.combat.find(a => a.attacker === from)
+    // A creature that blocks several attackers shares out its damage among them.
+    const fought = attack ? attack.blockers : view.combat.filter(a => a.blockers.includes(from)).map(a => a.attacker)
+    const past = Boolean(attack) && placeOf(next) === placeOf(attack.defender)
+    const creatures = past ? fought : fought.slice(fought.indexOf(next.object))
+    // Some cards change who can be hit. The player gets the plain question then.
+    if (!card(from) || !fought.length || (past ? numbers.length !== numbers[0] + 1 : !creatures.includes(next.object) || (total > 1 && !numbers[0] && numbers[1] === total))) return null
+    const deadly = card(from).now.keywords.includes('deathtouch')
+    const lethal = ({ now, damage }) => Math.min(Math.max(0, now.toughness - damage), deadly ? 1 : Infinity)
+    const need = new Map(creatures.map(id => [id, lethal(card(id))]))
+    const usual = new Map(past ? [[placeOf(next), numbers[0]]] : [])
+    let left = total - (past ? numbers[0] : 0)
+    if (past && left !== [...need.values()].reduce((a, b) => a + b, 0)) return null
+    for (const [i, id] of creatures.entries()) {
+      const n = i === creatures.length - 1 ? left : i || past ? Math.min(left, need.get(id)) : numbers[0]
+      usual.set(id, n)
+      left -= n
+    }
+    return { from, total, to: [...usual.keys()], need, usual, over: !past && Math.min(...numbers) > 0 }
+  }
+
+  /** The engine asks for one place after the other, and not about the last one. */
+  * inShares(from, shares) {
+    const open = new Map(shares)
+    for (;;) {
+      const { decision } = this.state
+      const [kind, info] = this.myTurnToChoose ? kindOf(decision) : []
+      if (kind !== 'assign_damage' || info.attacker !== from) return
+      const place = placeOf(info.to)
+      const option = decision.options.find(o => o.choice.number === open.get(place))
+      if (!option) return
+      open.delete(place)
+      yield option
+    }
+  }
+
+  /** Answers `toShare` with the damage for each place. */
+  share(shares) {
+    return this.answerAll(this.inShares(this.toShare.from, shares))
   }
 
   /** The answer to the question on the table that goes on without doing anything, if skipping can start here. */

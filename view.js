@@ -2,7 +2,7 @@
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
-import { choiceOf, fighters, kindOf, steps } from './game.js'
+import { choiceOf, fighters, kindOf, placeOf, shift, steps } from './game.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
 import { play, soundOf } from './sounds.js'
@@ -181,6 +181,8 @@ export class View {
     /** Cards that the player puts in order, see `readOrder`, and the one that they drag. */
     this.order = null
     this.held = null
+    /** Damage that the player shares out, see `readShares`. */
+    this.shares = null
     /** On a small screen: whether a card shows large, whether the stops and the panel are open, and whose cards show. */
     this.reading = false
     this.stopsOpen = false
@@ -294,7 +296,8 @@ export class View {
     this.byPlayer = new Map()
     this.plain = []
     this.ordering = this.readOrder()
-    if (!table.myTurnToChoose || this.ordering) return
+    this.sharing = this.readShares()
+    if (!table.myTurnToChoose || this.ordering || this.sharing) return
     const add = (map, key, option) => map.set(key, [...(map.get(key) ?? []), option])
     const [kind] = kindOf(this.state.decision)
     for (const option of this.state.decision.options) {
@@ -317,6 +320,18 @@ export class View {
     const key = `${this.state.revision} ${asked.cards}`
     if (this.order?.key !== key) this.order = { key, cards: asked.cards, place: asked.away, bottom: asked.bottom, top: asked.cards, away: [] }
     return true
+  }
+
+  /**
+   * The same for damage: `shares` has {now, change}, where `now` is the damage for each place, and `change` whether the
+   * player wants to change what most would do. Returns what `toShare` says.
+   */
+  readShares() {
+    const asked = this.table.toShare
+    if (!asked) return null
+    const key = this.state.revision
+    if (this.shares?.key !== key) this.shares = { key, now: asked.usual, change: false }
+    return asked
   }
 
   /** What the engine says about a way to cast a card: {side, by, price...}. */
@@ -483,7 +498,12 @@ export class View {
         const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
         return `Click your creatures to ${verb}.${more}`
       }
-      case 'assign_damage': return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
+      case 'assign_damage': if (this.sharing) {
+        const { from, total } = this.sharing
+        const all = [...this.shares.now].filter(([, n]) => n).map(([place, n]) => `${n} to ${this.placeName(place)}`)
+        return `${name(from)} deals ${total} damage: ${[all.slice(0, -1).join(', '), all.at(-1)].filter(Boolean).join(' and ')}.`
+      }
+      return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
       case 'order_triggers': return 'Which ability goes on the stack next? The last one resolves first.'
       case 'discard': return 'Choose a card to discard.'
       case 'sacrifice': return 'Choose a permanent to sacrifice.'
@@ -570,6 +590,12 @@ export class View {
   }
   targetName(t) {
     return t.player !== undefined ? this.state.names[t.player] : this.nameOf(t.object)
+  }
+
+  /** place: as in the shares of `toShare`. */
+  placeName(place) {
+    const { names } = this.state
+    return names[[...names.keys()].find(seat => placeOf({ player: seat }) === place)] ?? this.nameOf(place)
   }
 
   definition(cardId) {
@@ -1209,8 +1235,9 @@ export class View {
     }
 
     const [kind] = kindOf(this.state.decision)
-    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice))
-    const buttons = table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
+    // Of several amounts of damage, the first one is what most would do.
+    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice)) ?? (kind === 'assign_damage' ? this.plain[0] : null)
+    const buttons = this.sharing ? this.shareButtons() : table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
       h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
       buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, view.active === view.viewer ? 'End turn' : 'Skip to next turn'))
@@ -1250,6 +1277,27 @@ export class View {
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
       table.attacks.length > 1 ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Pick the others' : 'Pick all') : null,
     ]
+  }
+
+  /** Damage is shared out the way that most would do it, until the player wants something else. */
+  shareButtons() {
+    const { sharing, shares } = this
+    const deal = h('button.main', { onclick: () => this.table.share(shares.now), 'data-key': 'deal' }, 'Deal damage')
+    if (!shares.change) return [deal, h('button.quiet', { onclick: () => { shares.change = true; this.draw(this.table) }, 'data-key': 'deal' }, 'Change')]
+    const step = (place, by) => {
+      const moved = shift(sharing, shares.now, place, by)
+      const words = `${by > 0 ? 'More' : 'Less'} for ${this.placeName(place)}`
+      const change = () => {
+        shares.now = moved
+        this.draw(this.table)
+        // The last step in one direction switches its button off.
+        if (document.activeElement === document.body) this.root.querySelector(`[data-key="share ${place} ${-by}"]`).focus()
+      }
+      return h('button', { 'aria-label': words, title: words, disabled: !moved, 'data-key': `share ${place} ${by}`, onclick: change }, by > 0 ? '+' : '−')
+    }
+    return [deal, ...sharing.to.map(place => h('span.share', { role: 'group', 'aria-label': this.placeName(place) },
+      step(place, -1), h('b', {}, shares.now.get(place)), step(place, 1),
+      h('span', {}, this.placeName(place), sharing.need.has(place) ? h('small', {}, `destroyed by ${sharing.need.get(place)}`) : null)))]
   }
 
   /** For long lists, such as every card name: type a part and press Enter. */

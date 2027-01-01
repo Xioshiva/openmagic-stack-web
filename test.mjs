@@ -6,7 +6,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
-import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
+import { autoChoice, choiceOf, fighters, kindOf, placeOf, shift, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -61,6 +61,35 @@ async function planFight(table, step) {
   if (plan.length > known.length) fought[kind === 'declare_attackers' ? 'attack' : 'block']++
 }
 
+const sum = numbers => [...numbers].reduce((a, b) => a + b, 0)
+/** How often damage was shared out as most do, and in another way. */
+const shared = { usual: 0, changed: 0 }
+
+/** Shares out damage, sometimes after moving it about. Then it is dealt like that. */
+async function shareDamage(table, step) {
+  const asked = table.toShare
+  const { from, total, to, usual } = asked
+  // The engine puts first what most would do.
+  assert.equal(usual.get(placeOf(kindOf(table.state.decision)[1].to)), table.state.decision.options[0].choice.number)
+  let shares = usual
+  for (let i = 0; i < step % 7; i++) {
+    shares = shift(asked, shares, to[(step + i) % to.length], (step + i) % 3 ? 1 : -1) ?? shares
+    assert.equal(sum(shares.values()), total)
+    assert([...shares.values()].every(n => n >= 0))
+  }
+  const dealt = new Map(to.map(place => [place, 0]))
+  const hear = table.hear
+  table.hear = (events, ...more) => {
+    for (const { event: e } of events) if (e.type === 'damage' && e.combat && e.source === from) dealt.set(placeOf(e.to), e.amount)
+    return hear.call(table, events, ...more)
+  }
+  // Only until this damage is dealt: the next question can be about another creature.
+  for (let first = true; first || (table.toShare && !sum(dealt.values())); first = false) await table.share(first ? shares : table.toShare.usual)
+  delete table.hear
+  if (sum(dealt.values())) assert.deepEqual(dealt, new Map(to.map(place => [place, shares.get(place)])))
+  shared[shares === usual ? 'usual' : 'changed']++
+}
+
 /** Notes what the player was told, and that they hear of what they lose in the turns of others. */
 function listener() {
   let last = null
@@ -97,7 +126,8 @@ async function playGame(setup, settings) {
       const { price } = table.state.view.casting.find(c => c.object === object && c.way === way)
       seen.add(price)
     }
-    if (table.state.can_take_back && step % 5 === 0) await table.takeBack()
+    if (table.toShare) await shareDamage(table, step)
+    else if (table.state.can_take_back && step % 5 === 0) await table.takeBack()
     else if (table.fightAsked && step % 4) {
       await planFight(table, step)
       table.error = null
@@ -263,6 +293,29 @@ for (const seed of [1, 2, 3, 4]) {
   await playGame({ format: 'open', seed, seats: [{ name: 'Ann', deck }, { name: 'Bot', deck, bot: 'rules' }] }, { stops: 'useful', autoPay: true })
 }
 for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}{G}, pay 1 life']) assert(seen.has(thing), thing)
+
+// Damage for several creatures, or for the player behind them.
+{
+  const fighter = (name, power, toughness, ...keywords) => creature(name, power, toughness, { cost: '{G}', keywords: ['haste', ...keywords] })
+  engine.useCards(JSON.stringify([cards[0], fighter('Big Boar', 6, 6, 'trample'), fighter('Small Bear', 2, 2), fighter('Old Snake', 3, 1, 'trample', 'deathtouch'), fighter('Strong Wolf', 4, 3)]))
+  const deck = { main: [['Forest', 24], ['Big Boar', 8], ['Small Bear', 16], ['Old Snake', 6], ['Strong Wolf', 6]] }
+  for (let seed = 1; seed <= 60; seed++) {
+    await playGame({ format: 'open', seed, seats: [{ name: 'Ann', deck }, { name: 'Bot', deck, bot: seed % 2 ? 'random' : 'rules' }] }, { stops: 'useful', autoPay: true })
+  }
+  assert(shared.usual > 5 && shared.changed > 5, json(shared))
+
+  const ways = { to: ['p1', 7, 8], need: new Map([[7, 2], [8, 3]]) }
+  const after = (shares, ...moves) => moves.reduce((s, [place, by]) => s && shift(ways, s, place, by), new Map(shares.map((n, i) => [ways.to[i], n])))
+  const is = (moved, shares) => assert.deepEqual(moved && [...moved.values()], shares)
+  is(after([1, 2, 3], [7, 1]), [0, 3, 3])
+  is(after([1, 2, 3], ['p1', 1]), null)
+  is(after([1, 2, 3], [7, -1]), null)
+  is(after([0, 3, 3], [7, -1]), [1, 2, 3])
+  is(after([0, 3, 3], [8, 1], [8, 1]), [0, 1, 5])
+  is(after([0, 1, 5], ['p1', 1]), null)
+  is(after([0, 1, 5], [8, -1]), [0, 2, 4])
+  is(after([1, 2, 3], ['p1', -1]), [0, 2, 4])
+}
 
 // What the others did since the player's last turn, and what it took from the player.
 {

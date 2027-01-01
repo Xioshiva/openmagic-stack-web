@@ -51,6 +51,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Find cards** looks through all cards by words, colours, type, cost and format, and puts them into the deck.
   In formats with a commander it can show only those that fit yours. It looks at the texts of the engine, which
   say "draw 2" where a printed card says "draw two cards"; it understands common words of both.
+- Damage for several creatures, or for the player behind them, comes shared out the way most players would do
+  it. **Deal damage** takes that, and **Change** moves it about, as far as the rules allow.
 - When you scry or surveil, or put several cards back into a library, drag the cards into the
   order you like, or down to the bottom or the graveyard, and confirm once. The buttons under
   the cards do the same, and so do the arrow keys.

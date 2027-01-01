@@ -120,7 +120,8 @@ const lessons = [
   },
   {
     id: 'share', when: m => m.kind === 'assign_damage', title: 'Share out the damage',
-    text: 'This creature can hurt more than one. Give each creature in its way at least as much as its second number, which destroys it. With trample, the rest hits the player.',
+    text: 'This creature can hurt more than one. The game proposes what most players would do: each creature in its way gets as much as destroys it, which is its second number. '
+      + 'With trample, the rest hits the player. If you like it, deal the damage.',
   },
   {
     id: 'seven', when: m => m.kind && m.view.step === 'cleanup', title: 'Too many cards',
