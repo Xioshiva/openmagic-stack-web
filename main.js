@@ -204,6 +204,15 @@ async function startScreen() {
   }
 }
 
+/** The words in a text that the engine can explain. None before it is loaded, as in a game on a server. */
+function explain(text) {
+  try {
+    return JSON.parse(engine.termsIn(text))
+  } catch {
+    return []
+  }
+}
+
 /** What the view needs to know about the cards. The pictures come later. */
 function findLooks(pack) {
   // Card numbers in the engine's messages are positions in this list.
@@ -213,7 +222,7 @@ function findLooks(pack) {
     if (!known.has(front)) known.set(front, JSON.parse(engine.card(names[front])))
     return known.get(front)
   })
-  return { definition, credit: pack.credit, pictures: new Map() }
+  return { definition, explain, credit: pack.credit, pictures: new Map() }
 }
 
 /** The cards in these decks and the tokens that they can make, as `loadPictures` takes them, in the order of the decks. */
@@ -396,6 +405,9 @@ class RoomCards {
     await ready
     return withCards(this.packs[0], () => comingUp(this.packs[0], [JSON.parse(engine.importDeck(list)).deck]))
   }
+
+  /** What the words on a card mean. */
+  explain = explain
 
   /** Opens the search for cards to put into a deck, see DeckField. */
   async search(format, deck) {

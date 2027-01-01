@@ -46,6 +46,9 @@ export function symbols(text) {
     part[0] === '{' && part.endsWith('}') ? h('span.symbols', {}, part.slice(1, -1).split('}{').map(symbol)) : part)
 }
 
+/** Explanations of words on a card: [{name, text}]. */
+export const termList = terms => (terms.length ? h('dl.terms', {}, terms.flatMap(({ name, text }) => [h('dt', {}, name), h('dd', {}, symbols(text))])) : null)
+
 function colorClass(card) {
   const colors = card.now.types.includes('land')
     ? card.now.subtypes.map(s => landColors[s]).filter(Boolean)
@@ -149,7 +152,8 @@ export class View {
    * next: what the button after a game says, which calls onLeave.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
-   * {url, artist}. Without a picture, a card is drawn as text.
+   * {url, artist}. Without a picture, a card is drawn as text. `explain` gives the
+   * words in a text that need an explanation: [{name, text}].
    */
   constructor(root, { onLeave, onSave, onSettings, onDraw, onFold, next = 'New game', looks }) {
     this.root = root
@@ -889,16 +893,18 @@ export class View {
         item ? h('p', {}, h('strong', {}, item.name), ` ${this.aims(item)}`) : null,
         item && this.manner(item) ? h('p.small', {}, this.manner(item)) : null,
         item && (item.text ?? source?.text) && !picture ? h('p.small', {}, symbols(item.text ?? source.text)) : null,
+        item ? this.explained(item.text ?? source?.text) : null,
         picture || item ? null : h('p.hint', {}, 'Point at a card to read it here.'),
       ].filter(Boolean))
       return
     }
+    const terms = this.explained(card.text, card.now.keywords, Object.keys(card.counters))
     const attached = this.permanents().filter(c => c.attached_to === card.id).map(c => this.shownName(c))
     const facts = [
       card.commander ? 'Commander' : null,
       ...(card.doors ?? []).filter(d => !d.unlocked).map(d => `Locked: ${d.name}`),
       this.state.view.players[card.now.controller]?.status?.ring_bearer === card.id ? 'Ring-bearer' : null,
-      card.now.keywords.length ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
+      card.now.keywords.length && !(terms && this.asPrinted(card)) ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
       ...Object.entries(card.counters).map(([k, n]) => `${n} ${k} counter${n === 1 ? '' : 's'}`),
       chosen(card.chosen, this.state.names),
       card.damage ? `${card.damage} damage this turn` : null,
@@ -918,7 +924,7 @@ export class View {
       const other = others.map(f => this.looks.pictures.get(pictureKey(f))).find(p => p && p.url !== picture.url)
       this.preview.replaceChildren(h('div.big.pic', {}, this.image(picture)),
         other ? h('div.other-side', {}, this.image(other), h('small', {}, 'Other side')) : '',
-        this.changed(card) ? h('p', {}, `Now ${stats(card)}`) : '', list ?? '')
+        this.changed(card) ? h('p', {}, `Now ${stats(card)}`) : '', list ?? '', terms ?? '')
       return
     }
     this.preview.replaceChildren(h(`div.big.${colorClass(card)}`, {},
@@ -931,7 +937,19 @@ export class View {
       others.map(f => h('div.face', {},
         h('div.title', {}, h('strong', {}, f.name), h('span.cost', {}, symbols(f.cost))),
         h('div.type', {}, [...f.types, ...f.subtypes ?? []].map(title).join(' '), (f.power ?? null) === null ? '' : `, ${f.power}/${f.toughness}`),
-        h('p', {}, symbols(f.text))))))
+        h('p', {}, symbols(f.text))))), terms ?? '')
+  }
+
+  /** True if a card has no other keywords than those in its text. */
+  asPrinted(card) {
+    const printed = (this.definition(card.card)?.keywords ?? []).map(keyword).join()
+    return card.now.keywords.map(keyword).join() === printed
+  }
+
+  /** What the words on a card mean, for players who don't know all of them. */
+  explained(text, keywords = [], counters = []) {
+    if (!this.table.settings.explain || !this.looks.explain) return null
+    return termList(this.looks.explain([...keywords.map(keyword), text ?? '', ...counters.map(c => `${c} counter`)].join('. ')))
   }
 
   /** The picture of a spell, or of the permanent an ability comes from. */
@@ -1352,6 +1370,7 @@ export class View {
         online ? null : check('hits', 'Stop when something hits me'),
         check('autoPay', 'Pay mana for me'),
         check('sounds', 'Sounds'),
+        check('explain', 'Explain the words on cards'),
         Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),

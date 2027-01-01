@@ -2,7 +2,7 @@
 import * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { cardsIn, leadersOf, withCards } from './decks.js'
 import { findPictures } from './pictures.js'
-import { colorNames, h, symbols } from './view.js'
+import { colorNames, h, symbols, termList } from './view.js'
 
 /** So many cards at a time get ready for the search. In between the page can do something else. */
 const STEP = 1500
@@ -198,6 +198,7 @@ export class CardSearch {
         h('div.type', {}, card.types),
         ...card.text.split(' // ').map(part => h('p', {}, symbols(part))),
         card.stats && h('strong.stats', {}, card.stats)),
+      termList(JSON.parse(engine.termsIn(card.text))) ?? '',
       this.buttons)
     this.showCount()
     this.findPicture(card)

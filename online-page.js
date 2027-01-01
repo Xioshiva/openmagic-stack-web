@@ -143,6 +143,7 @@ class ServerCards {
   constructor(online, cards) {
     this.online = online
     this.cards = cards
+    this.explain = cards.explain
     /** Called when there is something new to show. */
     this.onNew = () => {}
     this.pictures = new Map()

@@ -17,7 +17,7 @@ export function choiceOf(option) {
 /** What a new player starts with: see autoChoice. The last two are for the page. */
 export const defaults = {
   stops: 'useful', stopAt: { mine: [], theirs: [] }, endTurn: true, hits: true, fullControl: false, autoPay: true, delay: 400,
-  reasons: false, sounds: true, panel: true,
+  reasons: false, sounds: true, panel: true, explain: true,
 }
 
 /** The steps of a turn, in order. */

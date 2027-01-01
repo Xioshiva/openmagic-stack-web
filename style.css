@@ -219,6 +219,11 @@ aside > * { flex: none; }
 .symbols { white-space: nowrap; }
 .preview ul { margin: 0; padding-left: 18px; font-size: .82rem; color: var(--soft); }
 .big ul { color: inherit; }
+.preview:has(.terms) { max-height: 76vh; }
+.terms { margin: 0; font-size: .82rem; line-height: 1.35; color: var(--soft); }
+.terms dt { float: left; margin-right: .5em; color: var(--text); font-weight: 600; }
+.terms dt::first-letter { text-transform: uppercase; }
+.terms dd { margin: 0 0 5px; }
 .big.pic { padding: 0; border: 0; background: none; min-height: auto; align-items: center; }
 .big.pic img { width: min(100%, 33.7vh, 266px); height: auto; aspect-ratio: 488 / 680; }
 .big { border-radius: 10px; padding: 10px 12px; min-height: 210px; display: flex; flex-direction: column; gap: 5px; }
