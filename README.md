@@ -70,6 +70,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - The small handle at the edge of that panel folds it away, which gives the table more room. Then a card shows
   over the table while you point at it, and so does the stack.
 - At the beginning of your turn, the panel on the right lists what everybody did since your last one.
+- Under the picture of a card stands what its keywords and other words of the game mean. When you know them
+  all, turn off **Explain the words on cards** under Options.
 - **Sounds** under Options are short signs that it is your turn, that somebody attacks, or that you lose life.
 - With **Full control** on (key F), the game asks you at every chance to act and passes nothing for you.
   Only **Pay mana for me** still works. It is off when a game starts.

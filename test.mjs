@@ -182,6 +182,9 @@ assert.equal((await readyDecks(packs.real, 'sixty_card'))[0].name, packs.real.ea
   assert((await find({ identity: ['R'] })).cards.every(c => c.identity.every(x => x === 'R')))
 }
 
+// The words that are explained under the picture of a card.
+assert.deepEqual(JSON.parse(engine.termsIn('Flying, vigilance. {2}: draw 1. stun counter')).map(t => t.name), ['flying', 'vigilance', 'stun counter'])
+
 // The cards of one pack with the formats of another, as on a server that has both: none of them is allowed in Modern.
 assert.equal((await readyDecks(packs.starter, 'modern', packs.real)).length, 0)
 assert.notEqual((await readyDecks(packs.starter, 'sixty_card', packs.real)).length, 0)
