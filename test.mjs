@@ -6,12 +6,17 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
+import { News } from './news.js'
 import { packs } from './packs/index.js'
+import { soundOf } from './sounds.js'
 
 await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
 
 let asked = 0
 const fought = { attack: 0, block: 0 }
+const hits = []
+/** What the list at the beginning of a turn said. */
+const told = []
 const seen = new Set()
 
 const json = x => JSON.stringify(x)
@@ -54,14 +59,33 @@ async function planFight(table, step) {
   if (plan.length > known.length) fought[kind === 'declare_attackers' ? 'attack' : 'block']++
 }
 
+/** Notes what the player was told, and that they hear of what they lose in the turns of others. */
+function listener() {
+  let last = null
+  return table => {
+    const { view } = table.state
+    const { turn, active, players: [{ life }] } = view
+    if (last && life < last.life && turn !== last.turn && active !== 0 && !view.result && !view.players[0].lost) {
+      assert(table.hit, `turn ${turn}: ${last.life} to ${life} without a word`)
+    }
+    last = { life, turn }
+    if (!table.hit) return
+    assert(!table.myTurnToChoose)
+    assert.match(table.hit, /(^You lose|: you lose) .+\.$/)
+    hits.push(table.hit)
+    table.goOn()
+  }
+}
+
 async function playGame(setup, settings) {
-  const table = new Table(engine, setup, { delay: 0, ...settings }, () => {})
+  const table = new Table(engine, setup, { delay: 0, ...settings }, settings.hits ? listener() : () => {})
   await table.run()
   for (let step = 0; !table.state.view.result; step++) {
     assert(step < 20000, 'the game does not end')
     if (table.state.view.players[0].lost) break
     assert(table.myTurnToChoose)
     const { options } = table.state.decision
+    if (table.state.view.active === 0) told.push(...table.news.lines())
     seen.add(kindOf(table.state.decision)[0])
     for (const o of options) {
       const [name, value] = choiceOf(o)
@@ -118,15 +142,16 @@ for (const [id, pack] of Object.entries(packs)) {
     })
     const game = (i, stops, seed = 7 + i) => {
       const seats = [{ name: 'Ann', deck: parsed[i] }, { name: 'Bot', deck: parsed[(i + 1) % parsed.length], bot: 'rules' }]
-      return playGame({ format: format.id, seed, seats }, { stops, autoPay: i % 2 === 0 })
+      return playGame({ format: format.id, seed, seats }, { stops, autoPay: i % 2 === 0, hits: i % 2 === 0 })
     }
     if (format.id !== 'sixty_card') await game(0, 'useful')
     else for (const stops of ['useful', 'possible', 'always']) for (const i of parsed.keys()) if (i < 5) await game(i, stops)
   }
   const [deck, theirs] = (await readyDecks(pack, 'sixty_card')).map(d => JSON.parse(engine.parseDeck(d.list)))
   const bots = ['Bot 1', 'Bot 2', 'Bot 3'].map(name => ({ name, deck: theirs, bot: 'rules' }))
-  await playGame({ format: 'open', seed: 3, seats: [{ name: 'Ann', deck }, ...bots] }, { stops: 'useful', autoPay: true })
+  await playGame({ format: 'open', seed: 3, seats: [{ name: 'Ann', deck }, ...bots] }, { stops: 'useful', autoPay: true, hits: true })
 }
+for (const words of [/ attacked you with /, / cast .*; attacked /, /^You lost \d+ life/, / used /]) assert(told.some(l => words.test(l)), words)
 assert.equal((await readyDecks(packs.real, 'sixty_card'))[0].name, packs.real.easy[0])
 // The cards of one pack with the formats of another, as on a server that has both: none of them is allowed in Modern.
 assert.equal((await readyDecks(packs.starter, 'modern', packs.real)).length, 0)
@@ -157,6 +182,55 @@ for (const seed of [1, 2, 3, 4]) {
   await playGame({ format: 'open', seed, seats: [{ name: 'Ann', deck }, { name: 'Bot', deck, bot: 'rules' }] }, { stops: 'useful', autoPay: true })
 }
 for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}{G}, pay 1 life']) assert(seen.has(thing), thing)
+
+// What the others did since the player's last turn, and what it took from the player.
+{
+  const news = new News(0)
+  const said = (text, type, more) => ({ text, event: { type, ...more } })
+  const turn = player => said(`--- Turn 1: Player ${player + 1} ---`, 'turn_began', { player })
+  const gone = (name, owner, more) => said(`${name} goes to Graveyard`, 'moved', { from: 'battlefield', to: 'graveyard', owner, ...more })
+  const first = [said('Player 2 casts Bolt targeting Player 1', 'spell_cast', { player: 1 }), said(null, 'life_lost', { player: 0, amount: 3 })]
+  news.add(first)
+  assert.deepEqual(news.lines(), ['You lost 3 life.', 'Player 2 cast Bolt (on Player 1).'])
+  assert(!news.again)
+  news.add([turn(0), said('Player 1 casts Bear', 'spell_cast', { player: 0 })])
+  assert.deepEqual(news.lines().length, 2)
+  const attack = (name, defender, whom) => said(`${name} attacks ${whom}`, 'attacked', { defender })
+  const second = [
+    turn(2), said(null, 'attackers_declared', { player: 2 }),
+    attack('Bear', { player: 0 }, 'Player 1'), attack('Bear', { player: 0 }, 'Player 1'), attack('Wolf', { player: 1 }, 'Player 2'),
+    said(null, 'life_lost', { player: 0, amount: 2 }), said(null, 'life_lost', { player: 0, amount: 2 }), said(null, 'life_lost', { player: 1, amount: 9 }),
+    gone('Night Child', 0), gone('Night Child', 0), gone('Wall', 1), gone('Half', 0, { part: true }),
+    said('Player 1 discards Shock', 'discarded', { player: 0 }), said('Player 2 loses (Life)', 'player_lost', { player: 1 }),
+    said('Player 3 uses Staff', 'ability_activated', { player: 2 }),
+  ]
+  news.add(second)
+  assert(news.again)
+  assert.deepEqual(news.lines(), ['You lost 4 life, Night Child ×2 and Shock.', 'Player 2 is out of the game.', 'Player 3 used Staff; attacked you with Bear ×2; attacked Player 2 with Wolf.'])
+  news.add([turn(0), turn(1)])
+  assert.deepEqual(news.lines(), [])
+  news.add(Array.from({ length: 11 }, (_, i) => said(`Player 2 casts Card ${i}`, 'spell_cast', { player: 1 })))
+  assert.match(news.lines()[0], /Card 7 and 3 more\.$/)
+
+  const sounds = [[first, 'hit'], [second, 'lost', 1], [second, 'attack', 3], [second, 'turn', 2], [[turn(0)], 'turn'], [[turn(1)], null], [[said(null, 'land_played', {})], 'card'],
+    [[said('', 'game_over', { result: { won: 0 } })], 'won'], [[said('', 'game_over', { result: 'draw' })], 'lost']]
+  for (const [events, sound, seat = 0] of sounds) assert.equal(soundOf(events, seat), sound)
+}
+
+// What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.
+{
+  const ask = (targets, more, skip) => autoChoice({
+    seat: 0, decision: { kind: 'priority', options: [{ index: 0, choice: 'pass' }] },
+    view: { turn: 3, active: 1, step: 'end', battlefield: [{ id: 7, now: { controller: 0 } }, { id: 8, now: { controller: 1 } }], stack: [{ id: 20, controller: 0, targets: [] }, { id: 21, controller: 1, targets }], ...more },
+  }, { stops: 'useful', hits: true }, skip) === undefined
+  assert(ask([{ player: 0 }]) && ask([{ object: 8 }, { object: 7 }]) && ask([{ object: 20 }]))
+  assert(!ask([]) && !ask([{ player: 1 }]) && !ask([{ object: 8 }]) && !ask([{ player: 0 }], {}, { turn: 3 }))
+  const blocks = (defender, hits = true) => autoChoice({
+    seat: 0, decision: { kind: 'declare_blockers', options: [{ index: 0, choice: 'done' }] },
+    view: { turn: 3, active: 1, step: 'declare_blockers', battlefield: [{ id: 7, now: { controller: 0 } }], stack: [], combat: [{ attacker: 8, defender, blockers: [] }] },
+  }, { stops: 'useful', hits }) === undefined
+  assert(blocks({ player: 0 }) && blocks({ object: 7 }) && !blocks({ player: 2 }) && !blocks({ player: 0 }, false))
+}
 
 // Skipping a turn still stops for spells of the opponent that can be answered.
 const state = (step, ...stack) => ({

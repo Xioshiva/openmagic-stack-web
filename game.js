@@ -1,5 +1,6 @@
 // Runs one game through the engine's JSON messages (engine/docs/SESSION.md).
 // Nothing here knows about the page, so another interface can reuse it.
+import { aimsAt, attackersOf, listed, losses, News } from './news.js'
 
 /** "priority" or {"pay_mana": {...}} both become [name, details]. */
 export function kindOf(decision) {
@@ -13,9 +14,10 @@ export function choiceOf(option) {
   return typeof c === 'string' ? [c, null] : Object.entries(c)[0]
 }
 
-/** What a new player starts with: see autoChoice. */
+/** What a new player starts with: see autoChoice. The last two are for the page. */
 export const defaults = {
-  stops: 'useful', stopAt: { mine: [], theirs: [] }, endTurn: true, fullControl: false, autoPay: true, delay: 400, reasons: false,
+  stops: 'useful', stopAt: { mine: [], theirs: [] }, endTurn: true, hits: true, fullControl: false, autoPay: true, delay: 400,
+  reasons: false, sounds: true, panel: true,
 }
 
 /** The steps of a turn, in order. */
@@ -62,6 +64,7 @@ const find = (options, name) => options.find(o => o.choice === name)
  * settings.stopAt: {mine, theirs}, steps where the player always wants to be asked, in their
  * own turns and in the turns of others
  * settings.endTurn: the player ends their own turn, also if there is nothing left to use
+ * settings.hits: show what others aim at the player, also if there is no answer to it
  * settings.fullControl: ask everything, except how to pay mana
  * settings.autoPay: let the engine pay mana costs, unless it costs life; "always" even then
  * skip: {turn, step}, the step the player wants to go on to. Without `step`,
@@ -82,6 +85,8 @@ export function autoChoice(state, settings, skip) {
   if (kind === 'declare_attackers' && skipping && !stop) return find(options, 'done')
   // Nothing to decide, but the player has to see the cards that an effect shows.
   if (kind === 'look') return undefined
+  const shows = settings.hits && !skipping
+  if (kind === 'declare_blockers' && shows && attackersOf(view, seat).length) return undefined
   if (kind !== 'priority') {
     return options.length === 1 && options[0].choice === 'done' ? options[0] : undefined
   }
@@ -95,6 +100,7 @@ export function autoChoice(state, settings, skip) {
   if (skipping) return theirs && canAct ? undefined : pass
   if (settings.stops === 'always' || way === 'there') return undefined
   if (settings.endTurn && !top && view.active === seat && view.step === 'postcombat_main') return undefined
+  if (theirs && shows && aimsAt(top, view, seat)) return undefined
   if (!canAct) return pass
   if (settings.stops === 'possible') return undefined
 
@@ -109,6 +115,26 @@ export function autoChoice(state, settings, skip) {
 export class AnyTable {
   withNames(text, names = this.state.names) {
     return text.replace(/Player (\d+)/g, (all, n) => names[n - 1] ?? all).replace(/ #\d+/g, '')
+  }
+
+  /** What happened since the player's last turn, and what the page has not shown yet: [{text, event}]. */
+  news = null
+  fresh = []
+
+  /** Something that hit the player, in a sentence. The game waits until they have read it, see `goOn`. */
+  hit = null
+  goOn() {}
+
+  /** Writes down what happened. names: the players' names at that time. */
+  hear(all, seat, names) {
+    // A server could send anything.
+    const events = all.filter(({ text, event }) => typeof event?.type === 'string' && ['string', 'undefined'].includes(typeof (text ?? undefined)))
+    this.news ??= new News(seat)
+    this.news.add(events)
+    this.fresh.push(...events)
+    const lines = events.filter(e => e.text).map(e => this.withNames(e.text, names))
+    this.log.push(...lines)
+    return lines.length > 0
   }
 
   /** Who attacks or blocks whom, as far as the player has made up their mind: see `planned`. */
@@ -232,10 +258,13 @@ export class AnyTable {
     if (!asked()) this.planned = []
   }
 
+  nameIn({ battlefield }, id) {
+    return battlefield.find(c => c.id === id)?.now.name || 'The face-down creature'
+  }
+
   /** "Timber Bear and Night Child" */
   creatures(ids) {
-    const { battlefield } = this.state.view
-    const names = [...new Set(ids.map(id => battlefield.find(c => c.id === id)?.now.name || 'The face-down creature'))]
+    const names = [...new Set(ids.map(id => this.nameIn(this.state.view, id)))]
     return [names.slice(0, -1).join(', '), names.at(-1)].filter(Boolean).join(' and ')
   }
 
@@ -340,7 +369,11 @@ export class Table extends AnyTable {
     this.skip = null
     this.running = false
     this.closed = false
+    /** What the player has seen coming: things on the stack, by id, and the turn of an attack. */
+    this.noticed = { items: new Set(), turn: null }
     this.ask({ type: 'look' })
+    // The page shows what happens from now on.
+    this.fresh = []
   }
 
   /** True when a bot decides for the player. */
@@ -363,9 +396,40 @@ export class Table extends AnyTable {
     this.error = null
     this.state = answer
     this.seen = answer.seen
-    const lines = answer.events.filter(e => e.text).map(e => this.withNames(e.text))
-    this.log.push(...lines)
-    return lines.length > 0
+    this.happened = answer.events
+    return this.hear(answer.events, answer.seat, answer.names)
+  }
+
+  /** The player has seen what lies on the stack, and who attacks. */
+  notice() {
+    const { view, seat } = this.state
+    this.noticed.items = new Set(view.stack.map(s => s.id))
+    if (attackersOf(view, seat).length) this.noticed.turn = view.turn
+  }
+
+  /** What the last event took from the player, if nobody told them that it comes. before: the view at that time. */
+  surprise(before) {
+    const { seat, names, view } = this.state
+    const { words } = losses(this.happened, seat)
+    if (!words || view.result || view.players[seat].lost || progress(view, this.skip) === 'before') return null
+    const top = before.stack.at(-1)
+    const resolved = top && this.happened.some(({ event: e }) => e.type === 'resolved' && e.item === top.id)
+    if (resolved) return top.controller === seat || this.noticed.items.has(top.id) ? null : `${names[top.controller]}'s ${top.name}: you lose ${words}.`
+    const fights = this.happened.some(({ event: e }) => e.type === 'damage' && e.combat)
+    const attackers = fights ? attackersOf(before, seat) : []
+    if (attackers.length) return this.noticed.turn === view.turn ? null : `${listed(attackers.map(a => this.nameIn(before, a.attacker)))} attacked you: you lose ${words}.`
+    // In their own turn, they do most of it themselves.
+    return view.active === seat ? null : `You lose ${words}.`
+  }
+
+  /** Waits until the player goes on. */
+  async show(hit) {
+    this.hit = hit
+    const read = new Promise(done => { this.goOn = done })
+    this.onChange(this)
+    await read
+    this.hit = null
+    this.notice()
   }
 
   choose(option) {
@@ -413,11 +477,13 @@ export class Table extends AnyTable {
 
   concede() {
     this.ask({ type: 'concede' })
+    this.goOn()
     return this.run()
   }
 
   close() {
     this.closed = true
+    this.goOn()
     for (const guest of Object.values(this.guests)) guest.close?.()
   }
 
@@ -468,17 +534,23 @@ export class Table extends AnyTable {
         const seat = this.game.waitingFor()
         if (seat === undefined) break
         let visible
+        const { view: before } = this.state
         if (this.bots[seat]) {
           if (!await this.askGuest(seat)) this.game.runBots(1)
           if (this.closed) break
           visible = this.ask({ type: 'look' })
         } else {
           const option = autoChoice(this.state, this.settings, this.skip)
-          if (!option) break
+          if (!option) {
+            this.notice()
+            break
+          }
           visible = this.ask({ type: 'choose', revision: this.state.revision, option: option.index })
           if (this.error) break
         }
-        if (visible && this.settings.delay) {
+        const hit = this.settings.hits && !this.watching && this.surprise(before)
+        if (hit) await this.show(hit)
+        else if (visible && this.settings.delay) {
           this.onChange(this)
           await wait(this.settings.delay)
         }

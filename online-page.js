@@ -231,6 +231,8 @@ class OnlineGame {
       onLeave: () => page.toLobby(),
       onSettings: () => { page.onSettings(); this.table.sendSettings() },
       onDraw: () => this.signs(),
+      // The chat lies on that panel.
+      onFold: open => { if (!open && this.element.classList.contains('chatting')) this.toggle('chatting') },
       onSave: () => online.record().then(record => page.saveRecord(this.view, JSON.stringify(record)), e => this.view.showText('The record did not come', `${sentence(e)}.`)),
     })
     this.table = new OnlineTable(online, settings, numbers => this.cards.learn(numbers), () => this.drawSoon())
@@ -330,6 +332,7 @@ class OnlineGame {
       if (open) this.page.chat.opened()
       this.showUnread()
       if (!this.view) return
+      if (open && this.table?.state && !this.table.settings.panel) this.view.setPanel(true)
       this.view.onResize()
       if (open) this.page.chat.input.focus()
     }
