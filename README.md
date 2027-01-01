@@ -71,6 +71,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
   number 1 happens next, and below each stands whose it is.
 - The small handle at the edge of that panel folds it away, which gives the table more room. Then a card shows
   over the table while you point at it, and so does the stack.
+- On a phone, upright or on its side, everybody's life, the question and your hand stay on the screen. Tap a
+  card to use it, and hold it to read it. Of several opponents, one shows their cards: tap a name for another.
+  The log, the options and the stops open with the buttons **☰** and **Stops**.
 - At the beginning of your turn, the panel on the right lists what everybody did since your last one.
 - Under the picture of a card stands what its keywords and other words of the game mean. When you know them
   all, turn off **Explain the words on cards** under Options.

@@ -137,8 +137,10 @@ const playerOf = option => {
   const [kind, v] = choiceOf(option)
   return kind === 'player' ? v : kind === 'target' ? v.player : undefined
 }
-/** Where the page puts one thing below the other, as in style.css. */
-const SMALL = '(max-width: 820px)'
+/** The size of a phone, or of a window like that, as in style.css. */
+const SMALL = '(max-width: 820px), (max-height: 480px)'
+/** How long a finger stays on a card to read it, in milliseconds. */
+const HOLD = 400
 /** From this many options on, the player searches in a list. */
 const MANY = 30
 
@@ -175,6 +177,11 @@ export class View {
     /** Cards that the player puts in order, see `readOrder`, and the one that they drag. */
     this.order = null
     this.held = null
+    /** On a small screen: whether a card shows large, whether the stops and the panel are open, and whose cards show. */
+    this.reading = false
+    this.stopsOpen = false
+    this.panelOpen = false
+    this.inFront = null
     this.lives = []
     this.mouse = false
     this.dragged = false
@@ -190,7 +197,7 @@ export class View {
     addEventListener('scroll', this.redrawArrows)
     this.onKey = e => {
       if (document.querySelector('dialog[open]')) return
-      if (e.key === 'Escape') return this.closeMenu()
+      if (e.key === 'Escape') return this.reading ? this.stopReading() : this.closeMenu()
       if (e.key === 'Tab') this.mouse = false
       const plain = !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey
       if (e.key.toLowerCase() === 'f' && plain && !e.target.closest?.('input, select, textarea')) {
@@ -212,6 +219,11 @@ export class View {
     this.onMove = e => { this.pointerAt = [e.clientX, e.clientY] }
     addEventListener('mousemove', this.onMove)
     this.onClick = e => {
+      // The end of a long press, see `onHold`.
+      if (this.wasHeld) {
+        this.wasHeld = false
+        return e.stopPropagation()
+      }
       // The second click of a double click would hit whatever has moved to this place.
       const last = this.lastClick
       const byKey = !e.clientX && !e.clientY
@@ -220,6 +232,41 @@ export class View {
       else this.lastClick = e
     }
     root.addEventListener('click', this.onClick, true)
+    // There is no room for the card next to the table on a small screen, and a finger points at
+    // nothing before it touches. So a tap shows a card large if it does nothing else, and otherwise
+    // a long press does.
+    this.onTap = ({ target }) => {
+      const el = this.small && !this.dragged && target.closest('.card, .item, .link')
+      // A tap on a card that the player puts in order moves it to the other place.
+      if (el && !el.matches('.can-act, .aim, .slot *')) this.read(el.dataset.id)
+    }
+    this.onHold = e => {
+      this.wasHeld = false
+      const el = this.small && e.pointerType !== 'mouse' && e.target.closest('.card, .item, .pile-zone')
+      if (!el || !el.dataset.id) return
+      const over = new AbortController()
+      const timer = setTimeout(() => {
+        this.wasHeld = true
+        this.read(el.dataset.id)
+      }, HOLD)
+      const stop = () => { clearTimeout(timer); over.abort() }
+      addEventListener('pointerup', stop, { signal: over.signal })
+      addEventListener('pointercancel', stop, { signal: over.signal })
+      addEventListener('pointermove', m => {
+        if (Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) < 10) return
+        stop()
+        // Whoever holds a card that can be dragged wanted to do that.
+        if (this.wasHeld && el.closest('.slot')) {
+          this.wasHeld = false
+          this.stopReading()
+        }
+      }, { signal: over.signal })
+    }
+    // Some browsers open a menu of their own after a long press.
+    this.onContext = e => { if (this.small && e.target.closest('.board, .window')) e.preventDefault() }
+    root.addEventListener('click', this.onTap)
+    root.addEventListener('pointerdown', this.onHold)
+    root.addEventListener('contextmenu', this.onContext)
   }
 
   destroy() {
@@ -229,6 +276,9 @@ export class View {
     removeEventListener('pointerdown', this.onOutside)
     removeEventListener('mousemove', this.onMove)
     this.root.removeEventListener('click', this.onClick, true)
+    this.root.removeEventListener('click', this.onTap)
+    this.root.removeEventListener('pointerdown', this.onHold)
+    this.root.removeEventListener('contextmenu', this.onContext)
   }
 
   // ---- What the player can click ----
@@ -294,7 +344,7 @@ export class View {
     const use = o => { this.closeMenu(); this.use(o) }
     const aims = options.length > 1 && this.table.fightAsked ? this.aimAt(options, use) : null
     this.menu = h('div.menu', { role: 'menu' },
-      aims ? h('p.small', {}, options[0].choice.attack ? 'Click whom to attack, or choose here.' : 'Click the attacker, or choose here.') : null,
+      aims ? h('p.small', {}, this.say(options[0].choice.attack ? 'Click whom to attack, or choose here.' : 'Click the attacker, or choose here.')) : null,
       options.map(o => {
         const point = on => () => aims?.get(o)?.classList.toggle('pointed', on)
         return h('button', {
@@ -387,7 +437,7 @@ export class View {
           const at = top.targets.length ? ` on ${listed(top.targets.map(t => this.targetName(t)))}` : ''
           return `${names[top.controller]} is using ${top.name}${at}.${this.byObject.size ? ' Respond?' : ''}`
         }
-        const hint = this.byObject.size ? 'Click a highlighted card to use it.' : 'You have nothing to use now.'
+        const hint = this.byObject.size ? `Click a highlighted card to use it${this.small ? ', hold it to read it' : ''}.` : 'You have nothing to use now.'
         return `${view.active === view.viewer ? 'Your move.' : `${names[view.active]}'s turn.`} ${hint}`
       }
       case 'choose_mode': return `Choose a mode${forSpell}.`
@@ -573,6 +623,11 @@ export class View {
 
   // ---- Drawing ----
 
+  /** The same words for a finger, which can't point at anything without touching it. */
+  say(words) {
+    return this.small ? words.replace(/Click|Point at/g, 'Tap').replace(/click/g, 'tap') : words
+  }
+
   draw(table) {
     this.table = table
     this.state = table.state
@@ -591,27 +646,32 @@ export class View {
     }
     const { id: focus, key } = document.activeElement?.dataset ?? {}
     const across = this.root.querySelector('.others')?.scrollLeft ?? 0
+    const inHand = this.root.querySelector('.hand')?.scrollLeft ?? 0
 
     // What somebody else casts is worth a look, unless the player reads another card.
     const top = this.stackItems().at(-1)
-    const reads = this.root.querySelector('.card:hover, .pile-zone:hover, .item:hover') && performance.now() - this.lookedAt < 4000
+    const reads = this.reading || this.root.querySelector('.card:hover, .pile-zone:hover, .item:hover') && performance.now() - this.lookedAt < 4000
     if (top && top.id !== this.topItem && top.controller !== me && !reads) this.previewId = top.id
     this.topItem = top?.id
 
+    this.small = matchMedia(SMALL).matches
+    this.reading &&= this.small
+    this.chooseFront(others)
     this.drawn = new Set()
     this.stack = this.stackZone()
-    // On a small screen the panel lies further down, so the stack belongs to the question there.
-    this.small = matchMedia(SMALL).matches
     const areas = others.map(id => this.area(id))
     const mine = this.area(me)
-    this.preview = h('section.preview', { 'aria-label': 'Card details' })
+    this.preview = h('section.preview', { 'aria-label': 'Card details', onclick: () => { if (this.reading) this.stopReading() } })
     this.log = this.messages()
     this.arrows = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     this.arrows.classList.add('arrows')
-    const { panel } = table.settings
-    this.root.replaceChildren(h(`div.table${panel ? '' : '.slim'}`, {},
+    const panel = this.small ? this.panelOpen : table.settings.panel
+    const row = h(`div.others${others.length > 1 ? '.many' : ''}`, {}, areas)
+    row.style.setProperty('--others', others.length)
+    this.root.replaceChildren(h(`div.table${panel ? '' : '.slim'}${this.reading ? '.reading' : ''}`, {},
       this.phases(),
-      h('div.board', {}, h(`div.others${others.length > 1 ? '.many' : ''}`, {}, areas), mine),
+      h('div.board', {}, row, mine),
+      this.small && panel ? h('div.shade', { onclick: () => this.setPanel(false) }) : null,
       h('aside', {}, this.preview, this.small ? null : this.stack, this.news(), this.log, this.tools(), this.fold(panel)),
       this.windows(),
       this.arrows))
@@ -622,16 +682,44 @@ export class View {
     if (key) this.root.querySelector(`[data-key="${key}"]`)?.focus({ preventScroll: true })
     this.showPreview(this.previewId)
     // More than three opponents may not fit next to each other. Whoever's turn it is comes into view then.
-    const row = this.root.querySelector('.others')
     row.scrollLeft = across
     const active = this.turn !== view.turn && row.querySelector('.active')
     if (active) row.scrollLeft += active.getBoundingClientRect().left - row.getBoundingClientRect().left
     this.turn = view.turn
     this.scrollLog(logTop)
     this.fit()
+    this.root.querySelector('.hand').scrollLeft = inHand
     this.drawArrows()
     for (const at of this.guide?.now?.at ?? []) for (const el of this.root.querySelectorAll(at)) el.classList.add('look-here')
     this.onDraw?.()
+  }
+
+  /**
+   * On a small screen, the cards of one opponent show at a time: of whoever's turn it is, or of somebody
+   * with an answer to a new question, until the player taps another one.
+   */
+  chooseFront(others) {
+    const { view, revision } = this.state
+    if (!others.includes(this.inFront)) this.inFront = others[0]
+    if (this.turn !== view.turn && others.includes(view.active)) this.inFront = view.active
+    const [kind] = this.table.myTurnToChoose ? kindOf(this.state.decision) : []
+    if (!kind || kind === 'priority' || this.askedAt === revision) return
+    this.askedAt = revision
+    const has = seat => this.byPlayer.has(seat) || this.permanents().some(c => c.now.controller === seat && this.byObject.has(c.id))
+    if (!has(view.viewer) && !has(this.inFront)) this.inFront = others.find(has) ?? this.inFront
+  }
+
+  /** Shows a card large over the table. id: as for `showPreview`. */
+  read(id) {
+    this.closeMenu()
+    this.reading = true
+    this.showPreview(/^\d+$/.test(id) ? Number(id) : id)
+    this.root.querySelector('.table').classList.add('reading')
+  }
+
+  stopReading() {
+    this.reading = false
+    this.root.querySelector('.table').classList.remove('reading')
   }
 
   /** To the end, or back to `top` if the player scrolled up. */
@@ -643,15 +731,17 @@ export class View {
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
   fit() {
     const { small } = this
-    const fields = [...this.root.querySelectorAll('.field')].map(field => {
-      const rows = Math.max(2, field.querySelectorAll('.row').length)
-      const size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
-      return { field, size, fits: small ? size : 50, high: size }
+    // There, the rows of a field lie next to each other as long as they have room.
+    const [least, edges] = small ? [34, 10] : [50, 24]
+    const fields = [...this.root.querySelectorAll('.field')].filter(f => f.clientHeight).map(field => {
+      const rows = small ? 1 : Math.max(2, field.querySelectorAll('.row').length)
+      const size = Math.min(190, Math.max(least + 6, (field.clientHeight - edges - (small ? 6 : 10) * rows) / rows))
+      return { field, size, fits: least, high: size }
     })
     const show = size => { for (const f of fields) f.field.style.setProperty('--card-h', `${Math.floor(f[size])}px`) }
     // Tries the middle between what fits and what does not. All fields at once, because the
     // browser lays out the whole page before it tells a size.
-    while (!small && fields.some(f => f.high - f.fits > 5)) {
+    while (fields.some(f => f.high - f.fits > 5)) {
       show('size')
       const full = fields.map(({ field }) => field.scrollHeight > field.clientHeight + 1 || field.scrollWidth > field.clientWidth + 1)
       fields.forEach((f, i) => {
@@ -665,7 +755,8 @@ export class View {
       if (cards.length < 2) continue
       const each = cards[0].offsetWidth
       const room = zone.clientWidth - 12 - cards.at(-1).offsetWidth
-      const step = Math.min(each + 6, room / (cards.length - 1))
+      // A finger needs some room on each card. A hand that gets too long for it scrolls.
+      const step = Math.max(small ? 30 : 0, Math.min(each + 6, room / (cards.length - 1)))
       for (const c of cards.slice(1)) c.style.marginLeft = `${step - each}px`
     }
   }
@@ -684,11 +775,14 @@ export class View {
       // The prompt comes last, so that it knows which cards are already on the page.
       const prompt = this.prompt()
       const lesson = this.guide?.lesson(this.table)
-      if (lesson) prompt.prepend(h(`p.lesson${lesson.first ? '.first' : ''}`, {}, h('strong', {}, lesson.title), symbols(lesson.text)))
-      if (this.small && this.stack) prompt.prepend(this.stack)
+      if (lesson) prompt.prepend(h(`p.lesson${lesson.first ? '.first' : ''}`, {}, h('strong', {}, lesson.title), symbols(this.say(lesson.text))))
+      if (this.small) {
+        if (this.stack) prompt.prepend(this.stack)
+        prompt.append(h('button.quiet.open-panel', { title: 'Show the log and the options', 'aria-label': 'Show the log and the options', 'data-key': 'panel', onclick: () => this.setPanel(true) }, icon('menu')))
+      }
       parts.push(prompt, hand)
     }
-    return h(`section.area${mine ? '.mine' : ''}${view.active === seat ? '.active' : ''}${p.lost ? '.lost' : ''}`, { 'aria-label': names[seat] }, parts)
+    return h(`section.area${mine ? '.mine' : ''}${seat === this.inFront ? '.front' : ''}${view.active === seat ? '.active' : ''}${p.lost ? '.lost' : ''}`, { 'aria-label': names[seat] }, parts)
   }
 
   /** Floating mana, poison and commander damage, as coloured circles. */
@@ -713,8 +807,11 @@ export class View {
     const options = this.byPlayer.get(seat)
     const before = this.lives[seat] ?? p.life
     const flash = p.life > before ? '.gain' : p.life < before ? '.loss' : ''
-    const avatar = h(`${options ? 'button' : 'div'}.avatar.p${seat}${flash}${options ? '.can-act' : ''}`, {
-      'data-id': `p${seat}`, ...(options && { onclick: () => this.pick(options, avatar) }),
+    // The cards of this opponent don't show now, so the first tap gets them.
+    const behind = this.small && seat !== view.viewer && seat !== this.inFront
+    const onclick = behind ? () => { this.inFront = seat; this.draw(this.table) } : options && (() => this.pick(options, avatar))
+    const avatar = h(`${onclick ? 'button' : 'div'}.avatar.p${seat}${flash}${options ? '.can-act' : ''}`, {
+      'data-id': `p${seat}`, ...(behind && { title: `Show the cards of ${names[seat]}` }), ...(onclick && { onclick }),
     }, icon('person'), h('span.name', {}, names[seat]), h('strong.life', { title: 'Life' }, p.life))
     const exile = view.exile.filter(c => c.owner === seat)
     // Some cards let a player see the top of a library. Cards to choose from come in a window.
@@ -729,7 +826,7 @@ export class View {
       p.command.length ? this.pile('Command', p.command.length, p.command, seat) : null,
       p.companion ? this.pile('Companion', 1, [p.companion], seat) : null,
     ].filter(Boolean)
-    const info = h('div.info', {}, avatar, piles)
+    const info = h('div.info', {}, avatar, h('div.piles', {}, piles))
     info.style.setProperty('--piles', piles.length - 1)
     return info
   }
@@ -825,7 +922,12 @@ export class View {
       'data-id': card.id,
       'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...state].filter(Boolean).join(', '),
       onclick: () => { if (this.dragged) return; this.showPreview(card.id); if (onclick) onclick(); else if (options) this.pick(options, el) },
-      oncontextmenu: e => { e.preventDefault(); this.showPreview(card.id); if (options) this.pick(options, el, true) },
+      oncontextmenu: e => {
+        e.preventDefault()
+        if (this.small) return this.read(card.id)
+        this.showPreview(card.id)
+        if (options) this.pick(options, el, true)
+      },
       onpointerdown: e => { this.dragged = false; if (card.zone === 'hand' && options) this.drag(e, el, options) },
       onmouseenter: e => this.lookAt(e, card.id),
       onfocus: () => this.showPreview(card.id),
@@ -836,7 +938,7 @@ export class View {
       h('span.text', {}, symbols(card.text)),
     ],
     counters.length ? h('span.marks', {}, counters.map(([k, n]) => h('i', { 'data-kind': counterColors[k] ?? 'grey', title: k }, n))) : null,
-    onTable && card.damage ? h('span.hurt', {}, `${card.damage} damage`) : null,
+    onTable && card.damage ? h('span.hurt', { title: `${card.damage} damage` }, card.damage, h('span', {}, ' damage')) : null,
     (onTable || !picture) && stats(card) ? h(`b.stats${onTable && this.changed(card) ? '.changed' : ''}`, {}, stats(card)) : null)
     return el
   }
@@ -975,8 +1077,13 @@ export class View {
     const canGo = Boolean(table.skipOption)
     const go = canGo && kindOf(decision)[0] === 'declare_attackers' ? 'Go on without attacking to' : 'Go on to'
     const label = name => (canGo ? `${go}: ${name}` : fullControl ? `${name}. Full control is on, so no step is skipped` : name)
-    return h(`nav.phases${plays ? '.stops' : ''}`, { 'aria-label': 'Steps of the turn' },
-      plays ? h('div.head', { title: 'Stops: click next to a step, and the game always waits for you there' }, ['Stops', 'You', 'Opp'].map(t => h('span', {}, t))) : null,
+    // On a small screen the stops only show when the player wants to change them.
+    const open = !this.small || this.stopsOpen
+    const change = () => { this.stopsOpen = !open; this.draw(table) }
+    return h(`nav.phases${plays ? '.stops' : ''}${open ? '' : '.shut'}`, { 'aria-label': 'Steps of the turn' },
+      plays ? h('div.head', { title: this.say('Stops: click next to a step, and the game always waits for you there') },
+        this.small ? h('button.step', { 'aria-expanded': open, 'data-key': 'stops', onclick: change }, 'Stops') : h('span', {}, 'Stops'),
+        h('span', {}, 'You'), h('span', {}, 'Opp')) : null,
       phases.map(([name, step, other]) => {
         const active = view.step === step || view.step === other
         const ahead = canGo && steps.indexOf(step) > now
@@ -1040,13 +1147,17 @@ export class View {
   /** Folds the panel on the right away, or opens it again. */
   fold(open) {
     const words = open ? 'Fold this panel away' : 'Show the log and the options'
-    return h('button.fold', { title: words, 'aria-label': words, 'aria-expanded': open, 'data-key': 'fold', onclick: () => this.setPanel(!open) }, open ? '▸' : '◂')
+    return h('button.fold', { title: words, 'aria-label': words, 'aria-expanded': open, 'data-key': 'fold', onclick: () => this.setPanel(!open) }, this.small ? '✕' : open ? '▸' : '◂')
   }
 
   setPanel(open) {
-    this.table.settings.panel = open
-    this.onSettings?.()
-    this.onFold?.(open)
+    // On a small screen it lies over the table, and is closed until the player needs it.
+    if (this.small) this.panelOpen = open
+    else {
+      this.table.settings.panel = open
+      this.onSettings?.()
+      this.onFold?.(open)
+    }
     this.draw(this.table)
   }
 
@@ -1075,7 +1186,7 @@ export class View {
     const { view, names } = this.state
     const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
     const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.watching ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
-    const text = message => h('p', { role: 'status' }, turn, symbols(message))
+    const text = message => h('p', { role: 'status' }, turn, symbols(this.say(message)))
     if (view.result) {
       const won = view.result.won
       const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.watching ? 'You win!' : `${names[won]} wins.`
@@ -1320,7 +1431,7 @@ export class View {
     return text.split(this.linked).map((part, i) => {
       if (i % 2 === 0) return part
       const seat = names.indexOf(part)
-      return seat >= 0 ? h(`strong.p${seat}`, {}, part) : h('span.link', { onmouseenter: e => this.lookAt(e, `name:${part}`) }, part)
+      return seat >= 0 ? h(`strong.p${seat}`, {}, part) : h('span.link', { 'data-id': `name:${part}`, onmouseenter: e => this.lookAt(e, `name:${part}`) }, part)
     })
   }
 
@@ -1394,7 +1505,9 @@ export class View {
     }
     this.arrows.replaceChildren()
     const spot = id => {
-      const el = this.root.querySelector(`.board [data-id="${id}"], .stack [data-id="${id}"]`)
+      let el = this.root.querySelector(`.board [data-id="${id}"], .stack [data-id="${id}"]`)
+      // On a small screen, a card of an opponent who is not in front is somewhere behind the name.
+      if (el && !el.getClientRects().length) el = this.root.querySelector(`.avatar.p${this.find(id)?.now.controller}`)
       if (!el) return null
       const r = el.getBoundingClientRect()
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
