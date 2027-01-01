@@ -1,6 +1,7 @@
 // Finds card pictures on Scryfall. Only addresses are kept, and nothing is
 // stored in this project. Their rules: show whole cards, with artist and
 // copyright line, and do not ask for the same thing again within a day.
+// Questions have a limit, the files of the pictures have none.
 // https://scryfall.com/docs/api
 
 const API = 'https://api.scryfall.com/cards'
@@ -33,63 +34,127 @@ function pictureOf(card) {
   return url && { at: Date.now(), url, artist: card.artist, sides }
 }
 
+// ---- Questions to Scryfall ----
+
+/** When the next question may go out: twice a second is the most they want. */
+let free = Promise.resolve()
+
+/** Asks Scryfall when it is time for the next question. Resolves to the answer, or null for "nothing found". */
+function ask(path, options = {}) {
+  let pause = 500
+  const answer = free.then(async () => {
+    const reply = await fetch(API + path, { ...options, signal: AbortSignal.timeout(20_000) })
+    // Too many questions: they stop listening for this long.
+    if (reply.status === 429) pause = 30_000
+    if (reply.status === 404) return null
+    if (!reply.ok) throw new Error(`Scryfall answered ${reply.status}`)
+    return reply.json()
+  })
+  free = answer.catch(() => {}).then(() => wait(pause))
+  return answer
+}
+
+const split = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, i) => list.slice(i * size, (i + 1) * size))
+
 /**
- * wanted: a list of {key, name, set?, faces?}. `set` picks a printing, `faces`
- * are the names of the other faces, which become keys of their own.
- * Returns a Map from key to {url, artist}. Cards that were not found are missing.
+ * wanted: a list of {key, name, set?, faces?}. `set` picks a printing, `faces` are the names of
+ * the other faces, which become keys of their own.
+ * Calls use(w, found) for each of them, with a Map from key to {url, artist}, which is empty if
+ * Scryfall does not know the card.
  */
-export async function findPictures(wanted) {
+export async function findPictures(wanted, use) {
   const cache = readCache()
   const id = w => [w.name, w.set].join('|')
+  const give = w => {
+    const picture = cache[id(w)]
+    use(w, new Map(picture && [...(w.faces ?? []).map(name => [name, { ...picture, url: picture.sides?.[name] ?? picture.url }]), [w.key, picture]]))
+  }
   const missing = wanted.filter(w => !cache[id(w)])
-  for (let i = 0; i < missing.length; i += 75) {
-    if (i) await wait(500)
-    const part = missing.slice(i, i + 75)
+  wanted.filter(w => cache[id(w)]).forEach(give)
+  for (const part of split(missing, 75)) {
     // Cards with two halves are only found by the name of the first one.
     const identifiers = part.map(({ name, set }) => ({ name: name.split(' // ')[0], ...(set && { set }) }))
-    const reply = await fetch(`${API}/collection`, {
+    const { data = [] } = await ask('/collection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ identifiers }),
-    })
-    if (!reply.ok) throw new Error(`Scryfall answered ${reply.status}`)
-    const { data } = await reply.json()
+    }) ?? {}
+    const fresh = {}
     for (const w of part) {
       const card = data.find(c => [c.name, ...(c.card_faces ?? []).map(f => f.name)].includes(w.name))
       const picture = card && pictureOf(card)
-      if (picture) cache[id(w)] = picture
+      if (picture) fresh[id(w)] = cache[id(w)] = picture
     }
+    writeCache({ ...readCache(), ...fresh })
+    part.forEach(give)
   }
-  writeCache(cache)
-  const found = wanted.filter(w => cache[id(w)])
-  const faces = found.flatMap(w => (w.faces ?? []).map(name => {
-    const picture = cache[id(w)]
-    return [name, { ...picture, url: picture.sides?.[name] ?? picture.url }]
-  }))
-  return new Map([...faces, ...found.map(w => [w.key, cache[id(w)]])])
 }
 
 /**
- * Adds pictures of tokens to `pictures` while the game is already running.
+ * The same for tokens: a list of {key, card}, where `card` is the engine's definition.
  * Tokens share names, so this searches by size, colours and keywords.
- * tokens: a list of {key, card}, where `card` is the engine's definition.
  */
-export async function findTokens(tokens, pictures) {
+export async function findTokens(tokens, use) {
   const cache = readCache()
-  for (const { key, card } of tokens) {
-    if (!cache[key]) {
+  const give = t => use(t, new Map(cache[t.key] && [[t.key, cache[t.key]]]))
+  tokens.filter(t => cache[t.key]).forEach(give)
+  for (const part of split(tokens.filter(t => !cache[t.key]), 10)) {
+    const which = part.map(({ card: { name, power, toughness, colors = [] } }) =>
+      `(!"${name}" c=${colors.join('') || 'c'}${power === undefined ? '' : ` pow=${power} tou=${toughness}`})`)
+    const query = `include:extras layout:token (${which.join(' or ')})`
+    const { data = [] } = await ask(`/search?q=${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } }) ?? {}
+    const fresh = {}
+    for (const { key, card } of part) {
       const { name, power, toughness, colors = [], keywords = [], abilities = [] } = card
-      const query = ['include:extras', 'layout:token', `!"${name}"`, `c=${colors.join('') || 'c'}`,
-        power === undefined ? '' : `pow=${power} tou=${toughness}`].join(' ')
-      const reply = await fetch(`${API}/search?q=${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } })
-      const { data = [] } = reply.ok ? await reply.json() : {}
+      const same = c => c.name === name && [...c.colors ?? []].sort().join() === [...colors].sort().join()
+        && (power === undefined || Number(c.power) === power && Number(c.toughness) === toughness)
       const difference = c => Math.abs(c.keywords.length - keywords.length) + (abilities.length ? 0 : (c.oracle_text ?? '').includes('.') ? 1 : 0)
-      const [best] = data.sort((a, b) => difference(a) - difference(b))
+      const [best] = data.filter(same).sort((a, b) => difference(a) - difference(b))
       const picture = best && pictureOf(best)
-      if (picture) cache[key] = picture
-      writeCache(cache)
-      await wait(500)
+      if (picture) fresh[key] = cache[key] = picture
     }
-    if (cache[key]) pictures.set(key, cache[key])
+    writeCache({ ...readCache(), ...fresh })
+    part.forEach(give)
   }
+}
+
+// ---- The pictures themselves ----
+
+/** Every picture that is loaded or on its way. Held here so that the browser does not load it a second time. */
+const held = new Map()
+
+/** Resolves to whether the picture is there. */
+function load(url) {
+  if (!held.has(url)) {
+    held.set(url, new Promise(done => {
+      const image = new Image()
+      image.onload = () => done(image)
+      image.onerror = () => { held.delete(url); done(null) }
+      image.src = url
+    }))
+  }
+  return held.get(url).then(Boolean)
+}
+
+/** Loads what was found for a card, and puts it into `pictures` only then, so that no empty card lies on the table. */
+export async function hold({ key }, found, pictures) {
+  await Promise.all([...found].map(async ([k, picture]) => {
+    if (await load(picture.url) && (k === key || !pictures.has(k))) pictures.set(k, picture)
+  }))
+}
+
+/**
+ * Finds and loads the pictures of cards and tokens, as above, and puts them into `pictures`.
+ * tell(done, all) says how far it is. Rejects if some could not be looked up, after loading the others.
+ */
+export async function loadPictures({ cards, tokens }, pictures, tell) {
+  const all = cards.length + tokens.length
+  const loading = []
+  let done = 0
+  const use = (w, found) => loading.push(hold(w, found, pictures).then(() => tell(++done, all)))
+  tell(0, all)
+  const asked = await Promise.allSettled([findPictures(cards, use), findTokens(tokens, use)])
+  await Promise.all(loading)
+  const lost = asked.find(a => a.reason)
+  if (lost) throw lost.reason
 }
