@@ -1,6 +1,6 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
-import { definitionOf, steps, Table } from './game.js'
+import { defaults, definitionOf, steps, Table } from './game.js'
 import { connect, joinScreen } from './lobby.js'
 import { rememberedSeat } from './online.js'
 import { OnlinePage } from './online-page.js'
@@ -10,21 +10,26 @@ import { save, saved, tabStorage } from './storage.js'
 import { h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
-const settings = { stops: 'useful', stopAt: savedStops(), fullControl: false, autoPay: true, delay: 400, reasons: false }
+const settings = savedSettings()
 const OWN = 'own'
-let packId = Object.keys(packs)[0]
+let packId = packs[saved('start')?.pack] ? saved('start').pack : Object.keys(packs)[0]
 let players = {}
 /** Resolves when the engine is loaded. */
 let ready
 
-/** The steps that the player marked in earlier games. */
-function savedStops() {
-  const marked = saved('stops')
+/** What the player chose in earlier games. Full control is off at the beginning of each. */
+function savedSettings() {
+  const old = saved('settings') ?? {}
+  const same = Object.keys(defaults).filter(key => typeof old[key] === typeof defaults[key])
+  const marked = old.stopAt ?? saved('stops')
   const known = list => steps.filter(s => Array.isArray(list) && list.includes(s))
-  return { mine: known(marked?.mine), theirs: known(marked?.theirs) }
+  return {
+    ...defaults, ...Object.fromEntries(same.map(key => [key, old[key]])),
+    stopAt: { mine: known(marked?.mine), theirs: known(marked?.theirs) }, fullControl: false,
+  }
 }
 
-const saveStops = () => save('stops', settings.stopAt)
+const saveSettings = () => save('settings', { ...settings, fullControl: false })
 
 /** The buttons that change between the two start screens. */
 const modes = now => h('nav.modes', { 'aria-label': 'How to play' }, [
@@ -78,8 +83,9 @@ function startScreen() {
   const form = h('form.start', { onsubmit: e => e.preventDefault() },
     h('h1', {}, 'OpenMagic Stack test table'), modes('alone'),
     h('p', {}, 'Play against bots. The rules come from the engine; this page only draws them.'),
+    keptGame(),
     h('label.wide', {}, 'Cards ', pick('pack', Object.entries(packs).map(([id, p]) => [id, p.name]), packId, {
-      onchange: e => { packId = e.target.value; startScreen() },
+      onchange: e => { packId = e.target.value; remember(); startScreen() },
     })),
     h('div.decks', {}, deckPicker('Your deck', 'mine', 0), deckPicker("The bot's deck", 'theirs', 1)),
     h('div.fields', {},
@@ -92,12 +98,27 @@ function startScreen() {
     h('p.problem', { role: 'alert' }),
     start,
     h('p.small', {}, pack.credit ?? 'Unofficial fan project, not affiliated with Wizards of the Coast.'))
+  // As it was the last time. Each change also brings the fields that depend on it up to date.
+  for (const [name, value] of Object.entries(saved('start') ?? {})) {
+    const field = form.elements[name]
+    if (name === 'pack' || !field || (field.options && ![...field.options].some(o => o.value === value))) continue
+    field.value = value
+    if (field.options) field.dispatchEvent(new Event('change'))
+  }
+  form.addEventListener('change', remember)
   root.replaceChildren(form)
+
+  function remember() {
+    const choices = Object.fromEntries(new FormData(form))
+    delete choices.seed
+    for (const deck of ['mine', 'theirs']) if (choices[deck] !== OWN) delete choices[`${deck}-list`]
+    save('start', choices)
+  }
 
   async function begin(data) {
     form.querySelector('.problem').textContent = ''
+    remember()
     start.disabled = true
-    const guests = {}
     start.textContent = 'Loading cards…'
     try {
       const seed = data.get('seed').trim() || String(crypto.getRandomValues(new Uint32Array(1))[0])
@@ -127,10 +148,8 @@ function startScreen() {
       const me = data.get('who') === 'bot' ? { name: called, bot } : { name: data.get('name').trim() || 'Player' }
       const others = Array.from({ length: count }, (_, i) => ({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: theirs, bot }))
       const seats = [{ ...me, deck: mine }, ...others]
-      for (const [i, seat] of seats.entries()) if (player && seat.bot) guests[i] = await player.join({ seat: i, deck: seat.deck })
-      play({ format, seed, seats }, await findLooks(pack, [mine, theirs]), guests)
+      await play({ format, seed, seats }, packId, player && data.get('bot'))
     } catch (e) {
-      for (const guest of Object.values(guests)) guest.close?.()
       form.querySelector('.problem').textContent = e.message
       start.disabled = false
       start.textContent = 'Start game'
@@ -183,23 +202,86 @@ async function findLooks(pack, decks) {
 /** The tokens that a card can make. */
 const tokensOf = card => [...JSON.stringify(card).matchAll(/"token":"([^"]+)"/g)].map(([, name]) => name)
 
-function play(setup, looks, guests) {
+/** The game that the player has not finished, with a button to go on, or null. */
+function keptGame() {
+  const game = saved('game')
+  let record
+  try {
+    record = JSON.parse(game.record)
+  } catch {
+    return null
+  }
+  const { setup: { seats }, summary: { turn, players: counts } } = record
+  const list = names => new Intl.ListFormat('en').format(names)
+  const bots = seats.filter(s => s.bot).map(s => s.name)
+  const mine = !seats[0].bot
+  const when = new Date(game.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  const problem = h('p.problem', { role: 'alert' })
+  const go = h('button.main', { type: 'button', onclick: goOn }, 'Go on')
+  const box = h('section.kept', { 'aria-label': 'Your last game' },
+    h('p', {}, h('strong', {}, mine ? `Your game against ${list(bots)} is not over.` : `The game of ${list(bots)} is not over.`),
+      ` Turn ${turn}, ${mine ? `you have ${counts[0].life} life, ` : ''}last played ${when}. A new game takes its place.`),
+    problem,
+    h('div.buttons', {}, go, h('button.quiet', { type: 'button', onclick: () => { save('game', null); box.remove() } }, 'Delete it')))
+  return box
+
+  async function goOn() {
+    problem.textContent = ''
+    go.disabled = true
+    go.textContent = 'Loading cards…'
+    try {
+      engine.useCards(await packs[game.pack].load())
+      await play(record.setup, game.pack, game.guest, game.record)
+    } catch (e) {
+      console.warn('The game does not go on:', e)
+      problem.textContent = e.refused ? 'This game was played with another version of the rules, so it can\'t go on with this one.' : e.message
+      go.textContent = 'Go on'
+      go.disabled = false
+    }
+  }
+}
+
+/**
+ * Starts a game, or goes on with `record`, which has a setup of its own.
+ * guest: the id of the player from outside the engine who plays instead of the bots, if any.
+ */
+async function play(setup, pack, guest, record = null) {
+  const { seats, seed } = setup
+  const guests = {}
+  let looks
+  try {
+    for (const [i, seat] of seats.entries()) if (guest && seat.bot) guests[i] = await players[guest].join({ seat: i, deck: seat.deck })
+    looks = await findLooks(packs[pack], seats.map(s => s.deck))
+  } catch (e) {
+    for (const g of Object.values(guests)) g.close?.()
+    throw e
+  }
   let table
+  let kept
+  /** Keeps the game in the browser for as long as the player can go on with it. */
+  const keep = ({ state: { view, revision }, game, watching }) => {
+    if (view.result || (view.players[0].lost && !watching)) return save('game', null)
+    if (kept === revision) return
+    kept = revision
+    save('game', { pack, guest, at: Date.now(), record: game.record() })
+  }
   settings.fullControl = false
   const view = new View(root, {
     looks,
-    onStops: saveStops,
+    onSettings: saveSettings,
     onLeave() {
       table.close()
+      save('game', null)
       view.destroy()
       startScreen()
     },
-    onSave: () => saveRecord(view, table.game.record(), setup.seed),
+    onSave: () => saveRecord(view, table.game.record(), seed),
   })
   try {
-    table = new Table(engine, setup, settings, t => view.draw(t), guests)
+    table = new Table(engine, setup, settings, t => { view.draw(t); keep(t) }, guests, record)
   } catch (e) {
     view.destroy()
+    for (const g of Object.values(guests)) g.close?.()
     throw e
   }
   table.run()
@@ -226,7 +308,7 @@ function togetherScreen(problem = '') {
 function takeSeat(online) {
   // The code of the room did its work, and the same link should work again later.
   if (location.hash) history.replaceState(history.state, '', '#')
-  return new OnlinePage(root, online, { settings, onStops: saveStops, saveRecord, onEnd: togetherScreen })
+  return new OnlinePage(root, online, { settings, onSettings: saveSettings, saveRecord, onEnd: togetherScreen })
 }
 
 /** The room in the address of this page, or null. */

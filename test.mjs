@@ -169,6 +169,23 @@ assert.equal(autoChoice(only('done'), { ...settings, fullControl: true }), undef
 assert.equal(autoChoice(state('draw', { controller: 0 }), { ...settings, fullControl: true }, nextTurn), undefined)
 assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).choice, 'auto_pay')
 
+// The player ends their own turn, also with nothing left to use. Skipping it still works, unless they marked a stop.
+{
+  const passes = (step, active, ...stack) => {
+    const s = state(step, ...stack)
+    return { ...s, view: { ...s.view, active }, decision: { kind: 'priority', options: [{ index: 0, choice: 'pass' }] } }
+  }
+  const end = { ...settings, endTurn: true }
+  const ask = (...args) => autoChoice(...args) === undefined
+  assert(ask(passes('postcombat_main', 0), end))
+  assert(!ask(passes('postcombat_main', 0), settings))
+  assert(!ask(passes('postcombat_main', 1), end))
+  assert(!ask(passes('precombat_main', 0), end))
+  assert(!ask(passes('postcombat_main', 0, { controller: 1 }), end))
+  assert(!ask(passes('postcombat_main', 0), end, nextTurn))
+  assert(ask(passes('postcombat_main', 0), { ...end, stopAt: { mine: ['postcombat_main'], theirs: [] } }, nextTurn))
+}
+
 // Cards that an effect shows are a question with one answer. The player has to see them, also while skipping.
 {
   const shown = { ...state('precombat_main'), decision: { kind: { look: { source: 9 } }, options: [{ index: 0, choice: 'done' }] } }
@@ -278,6 +295,10 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   }
   // Without stops nobody is asked there, and skipping passes everything else.
   for (const turn of await watch({}, hurry)) assert(!turn?.steps.has('upkeep') && !turn?.steps.has('begin_combat'))
+  const ended = Array.from(await watch({ endTurn: true }, pass))
+  const first = ended.findIndex(t => t?.mine)
+  const own = ended.filter((_, i) => i % 2 === first % 2)
+  assert(own.length > 3 && own.every(t => t?.steps.has('postcombat_main')), `${own.length} turns`)
   // Full control asks in every step that comes, and does not skip.
   const turns = await watch({ fullControl: true }, pass)
   for (const { steps: seen } of turns) for (const step of ['upkeep', 'precombat_main', 'begin_combat', 'end_combat', 'postcombat_main', 'end']) assert(seen.has(step), step)
@@ -289,6 +310,29 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   table.setFullControl(true)
   await table.skipTo()
   assert.deepEqual([table.skip, table.state.revision], [null, revision])
+}
+
+// A record goes on where the game was, with everything in the log, and comes to the same end.
+{
+  engine.useCards()
+  const deck = JSON.parse(engine.parseDeck('30 Forest\n30 Timber Bear'))
+  const setup = { format: 'open', seed: 5, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }
+  const table = new Table(engine, setup, { delay: 0, ...settings }, () => {})
+  await table.run()
+  const next = t => t.choose(t.state.decision.options.find(o => o.choice.play_land || o.choice.cast) ?? t.state.decision.options[0])
+  while (table.state.view.turn < 6) await next(table)
+  const record = table.game.record()
+  const again = new Table(engine, null, { delay: 0, ...settings }, () => {}, {}, record)
+  await again.run()
+  // Of what happened, only what is new since the last answer comes each time.
+  const now = ({ state: { events, ...state }, log, game }) => [state, log, game.record()]
+  assert.deepEqual(now(again), now(table))
+  assert.deepEqual(again.setup.seats, setup.seats.map(s => ({ ...s, deck: again.setup.seats[0].deck })))
+  await next(again)
+  assert(again.state.revision > table.state.revision)
+  const other = JSON.stringify({ ...JSON.parse(record), engine: 'another one' })
+  assert.throws(() => new Table(engine, null, settings, () => {}, {}, other), { refused: true })
+  assert.throws(() => new Table(engine, { ...setup, format: 'none' }, settings, () => {}), { refused: false })
 }
 
 // Whoever attacks or blocks on the way to a later step stays in that combat.

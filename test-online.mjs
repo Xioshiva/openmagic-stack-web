@@ -416,6 +416,25 @@ try {
       await (ann.table.skipOption ? ann.table.skipTo() : ann.table.choose(ann.table.state.decision.options.at(-1)))
     } else await ben.table.choose(ben.table.state.decision.options[0])
   }
+  // The player ends their own turn, also when there is nothing to use, unless they skip the rest of it.
+  ann.settings.stopAt = { mine: [], theirs: [] }
+  ann.settings.endTurn = true
+  ann.table.run()
+  const asked = {}
+  while (Object.keys(asked).length < 7 && await Promise.race([ann.turn(), ben.turn()])) {
+    if (ann.table.myTurnToChoose) {
+      const { view, decision } = ann.table.state
+      const mine = view.active === 0 && kindOf(decision)[0] === 'priority' && !view.stack.length
+      if (mine && view.step === 'postcombat_main') asked[view.turn] = 'asked'
+      if (mine && view.turn % 4 === 1 && ann.table.skipOption && view.step !== 'postcombat_main') {
+        asked[view.turn] = 'skipped'
+        await ann.table.skipTo()
+      } else await ann.table.choose(easy(ann.table))
+    } else await ben.table.choose(easy(ben.table))
+  }
+  const own = Object.keys(asked).map(Number)
+  assert.deepEqual(own, own.map((_, i) => own[0] + 2 * i))
+  for (const n of own) assert.equal(asked[n], n % 4 === 1 ? 'skipped' : 'asked', `turn ${n}`)
   ann.table.concede()
   await until('the end', () => ben.table.state.view.result)
   // Ben won, Ann is the first player.

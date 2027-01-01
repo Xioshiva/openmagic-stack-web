@@ -127,18 +127,18 @@ export const pictureKey = card => (card.token ? `token ${card.id ?? card.name}` 
 
 export class View {
   /**
-   * onStops is called after the player changed settings.stopAt, and onDraw after the page was drawn.
+   * onSettings is called after the player changed a setting, and onDraw after the page was drawn.
    * next: what the button after a game says, which calls onLeave.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text.
    */
-  constructor(root, { onLeave, onSave, onStops, onDraw, next = 'New game', looks }) {
+  constructor(root, { onLeave, onSave, onSettings, onDraw, next = 'New game', looks }) {
     this.root = root
     this.looks = looks
     this.onLeave = onLeave
     this.onSave = onSave
-    this.onStops = onStops
+    this.onSettings = onSettings
     this.onDraw = onDraw
     this.next = next
     this.previewId = null
@@ -180,7 +180,7 @@ export class View {
     this.onOutside = e => {
       this.mouse = true
       this.pointer = e.pointerType
-      if (!e.target.closest('.menu, .can-act')) this.closeMenu()
+      if (!e.target.closest('.menu, .can-act, .aim')) this.closeMenu()
     }
     addEventListener('pointerdown', this.onOutside)
     this.onClick = e => {
@@ -262,18 +262,50 @@ export class View {
     if (options.length === 1 && !ask && !this.unusual(options[0])) return this.use(options[0])
     this.closeMenu()
     const box = element.getBoundingClientRect()
-    this.menu = h('div.menu', { role: 'menu' }, options.map(o =>
-      h('button', { role: 'menuitem', onclick: () => { this.closeMenu(); this.use(o) } }, symbols(o === planned ? `Take back: ${this.label(o)}` : this.label(o)))))
+    const use = o => { this.closeMenu(); this.use(o) }
+    const aims = options.length > 1 && this.table.fightAsked ? this.aimAt(options, use) : null
+    this.menu = h('div.menu', { role: 'menu' },
+      aims ? h('p.small', {}, options[0].choice.attack ? 'Click whom to attack, or choose here.' : 'Click the attacker, or choose here.') : null,
+      options.map(o => {
+        const point = on => () => aims?.get(o)?.classList.toggle('pointed', on)
+        return h('button', {
+          role: 'menuitem', onclick: () => use(o), onmouseenter: e => e.target.focus(), onfocus: point(true), onblur: point(false),
+        }, symbols(o === planned ? `Take back: ${this.label(o)}` : this.label(o)))
+      }))
     document.body.append(this.menu)
     const { offsetWidth: w, offsetHeight: height } = this.menu
-    this.menu.style.left = `${Math.max(8, Math.min(box.left, innerWidth - w - 8))}px`
-    this.menu.style.top = `${Math.max(8, box.top > height + 8 ? box.top - height - 4 : Math.min(box.bottom + 4, innerHeight - height - 8))}px`
+    // Next to the card if the player can also click somebody further up, and otherwise above it.
+    const [left, top] = aims
+      ? [box.right + 8, Math.min(box.top, innerHeight - height - 8)]
+      : [box.left, box.top > height + 8 ? box.top - height - 4 : Math.min(box.bottom + 4, innerHeight - height - 8)]
+    this.menu.style.left = `${Math.max(8, Math.min(left, innerWidth - w - 8))}px`
+    this.menu.style.top = `${Math.max(8, top)}px`
     this.menu.querySelector('button').focus()
+  }
+
+  /** As long as the menu is open, a click on whom these options fight answers too. Returns their places on the page. */
+  aimAt(options, use) {
+    const places = new Map()
+    this.aiming = new AbortController()
+    const { signal } = this.aiming
+    for (const o of options) {
+      const { attack, block } = o.choice
+      const { player, object } = attack?.defender ?? { object: block.attacker }
+      const el = this.root.querySelector(`.board [data-id="${player === undefined ? object : `p${player}`}"]`)
+      if (!el) continue
+      places.set(o, el)
+      el.classList.add('aim')
+      el.addEventListener('click', e => { e.stopPropagation(); use(o) }, { signal, capture: true })
+      signal.addEventListener('abort', () => el.classList.remove('aim', 'pointed'))
+    }
+    return places
   }
 
   closeMenu() {
     this.menu?.remove()
     this.menu = null
+    this.aiming?.abort()
+    this.aiming = null
   }
 
   /** The engine's text for an option, or a better one where the view knows more. */
@@ -891,7 +923,7 @@ export class View {
       ...this.toggle(() => {
         const others = settings.stopAt[whose].filter(s => !these.includes(s))
         settings.stopAt = { ...settings.stopAt, [whose]: on ? others : [...others, ...these] }
-        this.onStops?.()
+        this.onSettings?.()
       }),
     }, h('i'))
   }
@@ -1211,7 +1243,8 @@ export class View {
     const { settings } = this.table
     const { view } = this.state
     const option = (value, label, current) => h('option', { value, selected: value === String(current) }, label)
-    const changed = () => { this.table.run() }
+    const changed = () => { this.onSettings?.(); this.table.run() }
+    const check = (key, label) => h('label', {}, h('input', { type: 'checkbox', checked: settings[key], onchange: e => { settings[key] = e.target.checked; changed() } }), ` ${label}`)
     const leave = view.result || this.table.watching || view.players[view.viewer].lost
     // The bar above such a game has what is missing here.
     const { online } = this.table
@@ -1223,12 +1256,11 @@ export class View {
           option('useful', 'at useful moments', settings.stops),
           option('possible', 'whenever I can act', settings.stops),
           option('always', 'at every step', settings.stops))),
-        online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value) } },
+        online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value); this.onSettings?.() } },
           option('900', 'slow', settings.delay), option('400', 'normal', settings.delay), option('0', 'instant', settings.delay))),
-        h('label', {}, h('input', { type: 'checkbox', checked: settings.autoPay, onchange: e => { settings.autoPay = e.target.checked; changed() } }), ' Pay mana for me'),
-        Object.keys(this.table.guests).length
-          ? h('label', {}, h('input', { type: 'checkbox', checked: settings.reasons, onchange: e => { settings.reasons = e.target.checked } }), ' Show what the AI thinks')
-          : null,
+        check('endTurn', 'Wait for “End turn” in my turns'),
+        check('autoPay', 'Pay mana for me'),
+        Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),

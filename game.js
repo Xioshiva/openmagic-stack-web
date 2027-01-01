@@ -13,6 +13,11 @@ export function choiceOf(option) {
   return typeof c === 'string' ? [c, null] : Object.entries(c)[0]
 }
 
+/** What a new player starts with: see autoChoice. */
+export const defaults = {
+  stops: 'useful', stopAt: { mine: [], theirs: [] }, endTurn: true, fullControl: false, autoPay: true, delay: 400, reasons: false,
+}
+
 /** The steps of a turn, in order. */
 export const steps = [
   'untap', 'upkeep', 'draw', 'precombat_main', 'begin_combat', 'declare_attackers', 'declare_blockers',
@@ -56,6 +61,7 @@ const find = (options, name) => options.find(o => o.choice === name)
  * settings.stops: "useful" | "possible" | "always"
  * settings.stopAt: {mine, theirs}, steps where the player always wants to be asked, in their
  * own turns and in the turns of others
+ * settings.endTurn: the player ends their own turn, also if there is nothing left to use
  * settings.fullControl: ask everything, except how to pay mana
  * settings.autoPay: let the engine pay mana costs, unless it costs life; "always" even then
  * skip: {turn, step}, the step the player wants to go on to. Without `step`,
@@ -88,6 +94,7 @@ export function autoChoice(state, settings, skip) {
   if (stop && !top) return undefined
   if (skipping) return theirs && canAct ? undefined : pass
   if (settings.stops === 'always' || way === 'there') return undefined
+  if (settings.endTurn && !top && view.active === seat && view.step === 'postcombat_main') return undefined
   if (!canAct) return pass
   if (settings.stops === 'possible') return undefined
 
@@ -309,12 +316,18 @@ export class Table extends AnyTable {
    * `guest.choose(update)` gets the update of its seat, with a decision to make, and
    * resolves to {option, why, problem}: the index of an option or null, and texts for the log.
    * `guest.close()`, if there is one, is called when the player leaves.
+   * record: what `game.record()` of another table gave, to go on with that game. It holds the setup too.
+   * Only the same engine with the same cards takes it. Otherwise this throws an error with `refused`.
    */
-  constructor(engine, setup, settings, onChange, guests = {}) {
+  constructor(engine, setup, settings, onChange, guests = {}, record = null) {
     super()
-    this.setup = setup
-    this.game = new engine.GameSession(JSON.stringify(setup))
-    this.bots = setup.seats.map(s => Boolean(s.bot))
+    try {
+      this.game = record ? engine.GameSession.fromRecord(record) : new engine.GameSession(JSON.stringify(setup))
+    } catch (e) {
+      throw Object.assign(e, { refused: Boolean(record) })
+    }
+    this.setup = record ? JSON.parse(record).setup : setup
+    this.bots = this.setup.seats.map(s => Boolean(s.bot))
     this.settings = settings
     this.onChange = onChange
     this.guests = guests
