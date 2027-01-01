@@ -7,6 +7,7 @@ import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
 import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
+import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
 import { soundOf } from './sounds.js'
@@ -180,6 +181,50 @@ assert.equal((await readyDecks(packs.real, 'sixty_card'))[0].name, packs.real.ea
   assert((await find({ cost: '2', format: 'pauper' })).cards.every(c => c.mana_value === 2))
   assert((await find({ leader: true, format: 'commander', words: 'krenko' })).cards.some(c => c.identity.join() === 'R'))
   assert((await find({ identity: ['R'] })).cards.every(c => c.identity.every(x => x === 'R')))
+}
+
+// A first game with explanations: something to read at every moment, and the long version only once.
+{
+  const { first } = packs.real
+  const lessons = new Set()
+  for (const from of [1, 100, 200]) {
+    const guide = new Guide()
+    const long = new Map()
+    const read = table => {
+      const lesson = guide.lesson(table)
+      if (table.state.view.turn || table.myTurnToChoose) assert(lesson?.title && lesson.text)
+      if (!lesson) return
+      assert(!/undefined|null|NaN|\[object/.test(lesson.title + lesson.text), lesson.text)
+      const [id] = lesson.question.split(' ')
+      if (lesson.first) assert.equal(long.get(id) ?? lesson.question, lesson.question)
+      if (lesson.first) long.set(id, lesson.question)
+      lessons.add(id)
+      if (table.hit) table.goOn()
+    }
+    const setup = await withCards(packs.real, () => {
+      const [mine, theirs] = [first.mine, first.theirs].map(list => JSON.parse(engine.parseDeck(list)))
+      assert([mine, theirs].every(d => d.main.reduce((n, [, count]) => n + count, 0) === 40))
+      const setup = { format: 'open', seats: [{ name: 'Ann', deck: mine }, { name: 'Robin', deck: theirs, bot: 'rules' }] }
+      return { ...setup, seed: goodStart(engine, setup, from) }
+    })
+    const table = new Table(engine, setup, { delay: 1, stops: 'useful', endTurn: true, hits: true, autoPay: true }, read)
+    await table.run()
+    assert.equal(table.state.view.active, 0)
+    assert.equal(table.state.view.hand.filter(c => c.now.types.includes('land')).length, 3)
+    for (let step = 0; !table.state.view.result; step++) {
+      assert(step < 2000, 'the first game does not end')
+      const { options } = table.state.decision
+      if (table.fightAsked && options.length > 1 && step % 3) {
+        table.pickAll()
+        if (!table.planned.length) table.toggleFight(options.find(o => o.choice !== 'done'))
+        await table.fight()
+        table.error = null
+      } else await table.choose(options.find(o => o.choice.play_land) ?? options[(step * 5) % options.length])
+      assert.equal(table.error, null)
+    }
+    assert(long.has('over'))
+  }
+  for (const id of ['hand', 'land', 'creature', 'end', 'new', 'attack', 'block', 'hit', 'target', 'coming', 'theirs', 'over']) assert(lessons.has(id), `no lesson about ${id}`)
 }
 
 // The words that are explained under the picture of a card.
@@ -406,7 +451,7 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   const setup = { format: 'open', seed: 5, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }
   /** The steps in which Ann was asked to act, by turn, for the turns that went to their end. */
   const watch = async (settings, go) => {
-    const table = new Table(engine, setup, { delay: 0, stops: 'useful', autoPay: true, ...settings }, () => {})
+    const table = new Table(engine, setup, { delay: 1, stops: 'useful', autoPay: true, ...settings }, () => {})
     await table.run()
     const turns = []
     while (!table.state.view.result) {
@@ -434,7 +479,7 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   // Full control asks in every step that comes, and does not skip.
   const turns = await watch({ fullControl: true }, pass)
   for (const { steps: seen } of turns) for (const step of ['upkeep', 'precombat_main', 'begin_combat', 'end_combat', 'postcombat_main', 'end']) assert(seen.has(step), step)
-  const table = new Table(engine, setup, { delay: 0, stops: 'useful' }, () => {})
+  const table = new Table(engine, setup, { delay: 1, stops: 'useful' }, () => {})
   await table.run()
   while (table.state.view.step !== 'precombat_main') await table.choose(table.state.decision.options[0])
   table.skip = { turn: table.state.view.turn }

@@ -155,6 +155,13 @@ div.pile-zone b { text-align: center; }
 .prompt p { flex: 1 1 200px; }
 .prompt small { display: block; color: var(--soft); font-size: .8rem; }
 .prompt .buttons { max-height: 110px; overflow: auto; }
+/* What a guided game tells. Always there, so that the cards keep their size. */
+.prompt p.lesson { flex: 1 1 100%; min-height: 5.7em; max-width: 100ch; padding: 2px 0 6px 12px; border-left: 3px solid var(--line); font-size: .93rem; line-height: 1.4; }
+.prompt p.lesson.first { border-color: var(--act); }
+.lesson strong { display: block; }
+.look-here { animation: look-here .9s ease-in-out infinite alternate; }
+@keyframes look-here { to { box-shadow: 0 0 0 2px #17181b, 0 0 0 4px var(--act), 0 0 22px 8px var(--act); } }
+@media (prefers-reduced-motion: reduce) { .look-here { animation: none; outline: 3px dashed var(--act); outline-offset: 3px; } }
 .switch { display: flex; align-items: center; gap: 7px; padding: 5px 8px; background: none; border-color: var(--line); color: var(--soft); font-weight: 600; white-space: nowrap; }
 .switch i { flex: none; width: 28px; height: 16px; border-radius: 8px; background: radial-gradient(circle at 8px 50%, #aeb3bd 5px, #1b1c20 5.6px); }
 .switch[aria-checked=true] { background: #b0382c; color: #fff; }

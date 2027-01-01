@@ -154,9 +154,11 @@ export class View {
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text. `explain` gives the
    * words in a text that need an explanation: [{name, text}].
+   * guide: tells a new player what to do, see guide.js.
    */
-  constructor(root, { onLeave, onSave, onSettings, onDraw, onFold, next = 'New game', looks }) {
+  constructor(root, { onLeave, onSave, onSettings, onDraw, onFold, next = 'New game', looks, guide }) {
     this.root = root
+    this.guide = guide
     this.looks = looks
     this.onLeave = onLeave
     this.onSave = onSave
@@ -628,6 +630,7 @@ export class View {
     this.scrollLog(logTop)
     this.fit()
     this.drawArrows()
+    for (const at of this.guide?.now?.at ?? []) for (const el of this.root.querySelectorAll(at)) el.classList.add('look-here')
     this.onDraw?.()
   }
 
@@ -680,6 +683,8 @@ export class View {
       const hand = h('div.hand', { 'aria-label': other === null ? 'Your hand' : `The hand of ${names[other]}` }, cards.map(c => this.card(c)))
       // The prompt comes last, so that it knows which cards are already on the page.
       const prompt = this.prompt()
+      const lesson = this.guide?.lesson(this.table)
+      if (lesson) prompt.prepend(h(`p.lesson${lesson.first ? '.first' : ''}`, {}, h('strong', {}, lesson.title), symbols(lesson.text)))
       if (this.small && this.stack) prompt.prepend(this.stack)
       parts.push(prompt, hand)
     }
