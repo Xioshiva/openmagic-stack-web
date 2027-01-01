@@ -38,6 +38,9 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - Click a graveyard, exile pile or command zone to look through it.
 - A card that can be cast in another way, or as another face, asks which one you want and
   shows what it costs. Point at a card with two sides to see the other one too.
+- **My own list** takes a deck list as other programs and websites write it, with set codes, foil marks and
+  categories. Below the field, the page says what it read. It can't load a deck from a link, because browsers
+  let a page read other websites only if those allow it.
 - Point at a card to read it. Space presses the main button.
 - The rules give you a chance to act at every step. Under Options, **Ask me** sets how often the
   page stops for that. "At useful moments" stops in your main phases, in combat, at
@@ -89,6 +92,7 @@ the voice channel. Then nobody has to turn on anything.
 | `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
 | `voice.js` | Measures how loud somebody speaks |
+| `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |
 | `storage.js` | What the browser remembers |
 | `start.js` | Starts the page. Replace it to add players of your own |
 | `packs/` | The cards and decks to choose from. Each pack can be taken out, see [its README](packs/README.md) |

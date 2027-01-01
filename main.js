@@ -1,5 +1,6 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { adviceFor, wordsFor } from './deck-import.js'
 import { definitionOf, steps, Table } from './game.js'
 import { connect, joinScreen } from './lobby.js'
 import { rememberedSeat } from './online.js'
@@ -54,15 +55,29 @@ function startScreen() {
   const pick = (name, options, selected, props = {}) =>
     h('select', { name, ...props }, options.map(([value, label]) => h('option', { value, selected: value === selected }, label)))
   const deckPicker = (label, name, index) => {
-    const list = h('textarea', { name: `${name}-list`, rows: 12, spellcheck: false, 'aria-label': `${label}: card list` })
+    const told = h('p.small', { role: 'status' })
+    const list = h('textarea', {
+      name: `${name}-list`, rows: 12, spellcheck: false, 'aria-label': `${label}: card list`,
+      placeholder: 'Paste a list, as Moxfield, MTGTop8, Archidekt, Arena and others write it:\n\n24 Forest\n4 Llanowar Elves (M19) 314\n…',
+    })
+    // After a paste at once, and when the player is done with the field.
+    const look = async () => {
+      const text = list.value.trim()
+      if (list.readOnly || !text) return told.replaceChildren()
+      const words = adviceFor(text) ?? wordsFor(await readList(pack, text))
+      if (text === list.value.trim()) told.textContent = words
+    }
+    list.addEventListener('change', look)
+    list.addEventListener('paste', () => setTimeout(look))
     const select = pick(name, [...names.map(d => [d, d]), [OWN, 'My own list']], names[index % names.length])
     const update = () => {
       list.readOnly = select.value !== OWN
       if (select.value !== OWN) list.value = pack.decks[select.value]
+      told.replaceChildren()
     }
     select.addEventListener('change', update)
     update()
-    return h('fieldset', {}, h('legend', {}, label), select, list)
+    return h('fieldset', {}, h('legend', {}, label), select, list, told)
   }
   const opponents = h('select', { name: 'opponents' })
   const format = pick('format', formats.map(f => [f.id, f.name]), 'sixty_card')
@@ -104,15 +119,11 @@ function startScreen() {
       if (!/^\d+$/.test(seed)) throw new Error('The seed must be a whole number.')
       engine.useCards(await pack.load())
       const format = data.get('format')
-      // Lists from other programs name both faces of a card, or only the first half.
-      const cards = JSON.parse(engine.cardNames())
-      const first = name => name.split(' // ')[0]
-      const names = new Map([...cards.map(n => [first(n), n]), ...cards.map(n => [n, n])])
-      const known = name => names.get(name) ?? names.get(first(name)) ?? name
       const deck = (key, owner) => {
-        const list = JSON.parse(engine.parseDeck(data.get(`${key}-list`)))
-        for (const part of ['main', 'sideboard']) list[part] = (list[part] ?? []).map(([name, n]) => [known(name), n])
-        list.commanders = (list.commanders ?? []).map(known)
+        const text = data.get(`${key}-list`)
+        const advice = adviceFor(text)
+        if (advice) throw new Error(`${owner}: ${advice}`)
+        const list = JSON.parse(engine.importDeck(text)).deck
         const parsed = JSON.stringify(list)
         const problems = JSON.parse(engine.checkDeck(format, parsed))
         if (problems.length) throw new Error(`${owner}: ${problems.map(p => p.message).join('; ')}`)
@@ -136,6 +147,13 @@ function startScreen() {
       start.textContent = 'Start game'
     }
   }
+}
+
+/** What a list from anywhere says, with the names of this pack's cards: see importDeck in engine/docs/FORMATS.md. */
+async function readList(pack, text) {
+  await ready
+  engine.useCards(await pack.load())
+  return JSON.parse(engine.importDeck(text))
 }
 
 /**
@@ -226,7 +244,10 @@ function togetherScreen(problem = '') {
 function takeSeat(online) {
   // The code of the room did its work, and the same link should work again later.
   if (location.hash) history.replaceState(history.state, '', '#')
-  return new OnlinePage(root, online, { settings, onStops: saveStops, saveRecord, onEnd: togetherScreen })
+  return new OnlinePage(root, online, {
+    settings, onStops: saveStops, saveRecord, onEnd: togetherScreen,
+    readList: text => readList(online.welcome?.card_set === 'starter' ? packs.starter : packs.real ?? packs.starter, text),
+  })
 }
 
 /** The room in the address of this page, or null. */

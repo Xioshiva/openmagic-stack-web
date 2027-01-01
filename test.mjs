@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { adviceFor, wordsFor } from './deck-import.js'
 import { autoChoice, choiceOf, fighters, kindOf, steps, Table } from './game.js'
 import { packs } from './packs/index.js'
 
@@ -46,6 +47,17 @@ async function playGame(setup, settings) {
 
 // Node does not fetch files, so a pack that lies next to the page is read here.
 globalThis.fetch = async url => ({ ok: true, text: () => readFile(url, 'utf8') })
+
+// Lists and links from other websites.
+engine.useCards(await packs.real.load())
+const read = list => JSON.parse(engine.importDeck(list))
+const elsewhere = read("1x Krenko, Mob Boss (ddn) 24 [Commander{top}]\n1x Lim-Dul's Vault (ALL) 107 *F* [Ramp]\n2 Forest\n1 Nothing Like This\nSideboard\n1 Fire/Ice")
+assert.equal(wordsFor(elsewhere), '5 cards and 1 in the sideboard, led by Krenko, Mob Boss. Not known here: Nothing Like This.')
+assert.deepEqual(JSON.parse(engine.parseDeck(elsewhere.list)), elsewhere.deck)
+assert.equal(wordsFor(read('1 Forest')), '1 card.')
+for (const list of ['', '4 Shock', '4 Shock\n20 Mountain', 'Mr. Foxglove']) assert.equal(adviceFor(list), null)
+assert.match(adviceFor('https://www.mtgtop8.com/event?e=1&d=2&f=EDH'), /On MTGTop8/)
+assert.match(adviceFor('example.com/deck/1'), /Copy the list/)
 
 for (const [id, pack] of Object.entries(packs)) {
   engine.useCards(await pack.load())

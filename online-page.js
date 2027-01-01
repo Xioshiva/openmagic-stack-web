@@ -20,8 +20,9 @@ export class OnlinePage {
    * settings, onStops: as for the view. saveRecord(view, record) gives the player a file.
    * onEnd(why): called when the seat is gone, with a text for the player or ''.
    */
-  constructor(root, online, { settings, onStops, saveRecord, onEnd }) {
-    Object.assign(this, { online, settings, onStops, saveRecord, onEnd })
+  /** options.readList: what a list from anywhere says, see readList in main.js. */
+  constructor(root, online, { settings, onStops, saveRecord, onEnd, readList }) {
+    Object.assign(this, { online, settings, onStops, saveRecord, onEnd, readList })
     /** How loud everybody speaks, by seat. */
     this.levels = []
     this.banner = h('div.banner', { role: 'status', hidden: true })
@@ -47,7 +48,9 @@ export class OnlinePage {
       this.lobby = null
       this.game = new OnlineGame(this, room)
     } else if (!this.game && !this.lobby) {
-      this.lobby = new Lobby(this.online, { chat: this.chat.element, voice: this.voice.element, onLeave: () => this.leave() })
+      this.lobby = new Lobby(this.online, {
+        chat: this.chat.element, voice: this.voice.element, readList: this.readList, onLeave: () => this.leave(),
+      })
       this.place.replaceChildren(this.lobby.element)
     }
     this.voice.update(room)

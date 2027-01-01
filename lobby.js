@@ -1,5 +1,6 @@
 // The screens around a game with others: finding a room, and the lobby where everybody gets ready.
 // Names come from strangers. h() never reads text as HTML.
+import { adviceFor, wordsFor } from './deck-import.js'
 import { Online } from './online.js'
 import { sentence } from './online-table.js'
 import { packs } from './packs/index.js'
@@ -174,9 +175,10 @@ function signsFor(seat) {
 export const signsOf = seat => signsFor(seat).map(([word, title]) => h(`span.sign${word === 'bot' ? '' : '.now'}`, { title }, word))
 
 export class Lobby {
-  /** parts: elements that the lobby shows, and that live longer: {chat, voice}. */
-  constructor(online, { chat, voice, onLeave }) {
+  /** parts: elements that the lobby shows, and that live longer: {chat, voice}. readList: see main.js. */
+  constructor(online, { chat, voice, readList, onLeave }) {
     this.online = online
+    this.readList = readList
     const { welcome } = online
     /** The list that the server has, and the one that the player wrote. */
     this.sent = null
@@ -193,8 +195,9 @@ export class Lobby {
     this.deck = select('deck', { 'aria-label': 'Your deck', onchange: () => { this.showDeck(); this.changeDeck() } })
     this.list = h('textarea', {
       name: 'list', rows: 9, spellcheck: false, maxLength: LONGEST_LIST, 'aria-label': 'Your deck: card list',
-      placeholder: 'Commander\n1 Name of a card\n\nDeck\n30 Forest\n…', oninput: () => { this.own = this.list.value; this.changeDeck() },
+      placeholder: 'Paste a list, as Moxfield, MTGTop8, Archidekt, Arena and others write it:\n\nCommander\n1 Name of a card\n\nDeck\n30 Forest\n…', oninput: () => { this.own = this.list.value; this.changeDeck() },
     })
+    this.told = h('p.small', { role: 'status' })
     this.problems = h('ul.problem', { role: 'alert' })
     this.ready = h('button', { type: 'button', onclick: () => this.getReady() })
 
@@ -220,7 +223,7 @@ export class Lobby {
           h('button.quiet', { type: 'button', onclick: onLeave }, 'Leave the room'))),
       h('div.main-part', {},
         h('section', {}, this.seats, this.bots),
-        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck, this.ready), this.problems, this.list),
+        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck, this.ready), this.problems, this.list, this.told),
         this.rules,
         h('div.fields.go', {}, this.start, this.waits), this.problem),
       h('aside', {}, chat, voice))
@@ -289,6 +292,7 @@ export class Lobby {
     const known = this.decks[this.deck.value]
     this.list.readOnly = Boolean(known)
     this.list.value = known?.list ?? this.own
+    this.told.replaceChildren()
   }
 
   /** Whoever changes their deck is not ready any more. */
@@ -303,9 +307,10 @@ export class Lobby {
     if (room.seats[room.you].ready) return this.act('ready', { ready: false })
     this.ready.disabled = true
     this.problems.replaceChildren()
-    const name = this.decks[this.deck.value]?.name ?? ''
-    const list = this.list.value
+    const known = this.decks[this.deck.value]
+    const name = known?.name ?? ''
     try {
+      const list = known?.list ?? await this.ownList()
       if (!list.trim()) throw new Error('write down your cards first, one line for each, such as "24 Forest"')
       if (list !== this.sent) await this.online.request('deck', { list, name })
       this.sent = list
@@ -321,11 +326,29 @@ export class Lobby {
     }
   }
 
-  putBot() {
+  /** The player's own list as the server needs it: plain, with the names that the engine knows. */
+  async ownList() {
+    const text = this.list.value
+    const advice = adviceFor(text)
+    if (advice) throw new Error(advice)
+    // Without the engine in this page, the server has to do with what there is.
+    const found = text.trim() && !this.list.readOnly ? await this.readList(text).catch(() => null) : null
+    this.told.textContent = found ? wordsFor(found) : ''
+    return found?.list ?? text
+  }
+
+  async putBot() {
+    const { value } = this.botDeck
+    let list = this.decks[value]?.list
+    try {
+      list ??= await this.ownList()
+    } catch (e) {
+      this.problems.replaceChildren(h('li', {}, e.message))
+      return
+    }
     const { room, welcome } = this.online
     const seat = room.seats.findIndex(s => s.kind === 'free')
-    const { value } = this.botDeck
-    this.act('bot', { seat, bot: welcome.bots[0], list: this.decks[value]?.list ?? this.list.value })
+    this.act('bot', { seat, bot: welcome.bots[0], list })
     // The next one gets another deck.
     if (this.decks[value]) this.botDeck.value = (Number(value) + 1) % this.decks.length
   }
