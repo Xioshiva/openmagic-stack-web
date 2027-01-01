@@ -21,12 +21,25 @@ export function h(tag, props = {}, ...children) {
   return el
 }
 
-const colorNames = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' }
+/** Asks in a dialog. `answers` are pairs of a label and a value. Resolves to the value, or null without an answer. */
+export function ask(title, text, answers) {
+  return new Promise(done => {
+    let answer = null
+    const box = h('dialog', { onclose: () => { box.remove(); done(answer) } },
+      h('h2', {}, title), h('p', {}, text),
+      h('div.buttons', {}, answers.map(([label, value]) => h('button', { type: 'button', onclick: () => { answer = value; box.close() } }, label)),
+        h('button.main', { type: 'button', autofocus: true, onclick: () => box.close() }, 'Cancel')))
+    document.body.append(box)
+    box.showModal()
+  })
+}
+
+export const colorNames = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'green' }
 const landColors = { Plains: 'W', Island: 'U', Swamp: 'B', Mountain: 'R', Forest: 'G' }
 const title = s => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 
 /** Text with symbols such as {2}{G} drawn as small circles. */
-function symbols(text) {
+export function symbols(text) {
   const symbol = s => h('span.symbol', { 'data-color': s[0], title: colorNames[s] ?? s }, s)
   // A cost stays together on one line.
   return (text ?? '').split(/((?:\{[^}]+\})+)/).filter(Boolean).map(part =>

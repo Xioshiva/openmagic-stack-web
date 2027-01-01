@@ -1,12 +1,12 @@
 // A room on a server from taking a seat to leaving it: the lobby, the game, and what
 // belongs to both, such as the chat. Names and chat come from strangers. h() never reads text as HTML.
 import { definitionOf } from './game.js'
-import { ask, copyButton, Lobby, refocus, signsOf } from './lobby.js'
+import { copyButton, Lobby, refocus, signsOf } from './lobby.js'
 import { OnlineTable, sentence } from './online-table.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens, hold } from './pictures.js'
 import { saved } from './storage.js'
-import { h, pictureKey, View } from './view.js'
+import { ask, h, pictureKey, View } from './view.js'
 import { listen, whyNot } from './voice.js'
 
 /** The server lets a host help somebody who is here only after two minutes. */
