@@ -1,9 +1,11 @@
 // Draws a table (game.js or online-table.js) into the page. Replace this file to change the look.
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
-// left, then for each player their piles, stack and rows of cards, details and log
-// on the right.
+// left, then for each player their piles and rows of cards. Details, the stack of
+// everybody and the log are on the right.
 import { choiceOf, fighters, kindOf, steps } from './game.js'
 import { icon } from './icons.js'
+import { attackersOf, listed } from './news.js'
+import { play, soundOf } from './sounds.js'
 
 /** h('div.card', {title: 'x'}, child, 'text'). Text is never read as HTML. */
 export function h(tag, props = {}, ...children) {
@@ -119,6 +121,8 @@ const playerOf = option => {
   const [kind, v] = choiceOf(option)
   return kind === 'player' ? v : kind === 'target' ? v.player : undefined
 }
+/** Where the page puts one thing below the other, as in style.css. */
+const SMALL = '(max-width: 820px)'
 /** From this many options on, the player searches in a list. */
 const MANY = 30
 
@@ -128,18 +132,20 @@ export const pictureKey = card => (card.token ? `token ${card.id ?? card.name}` 
 export class View {
   /**
    * onSettings is called after the player changed a setting, and onDraw after the page was drawn.
+   * onFold is called after the player folded the panel with the log away, or opened it again.
    * next: what the button after a game says, which calls onLeave.
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text.
    */
-  constructor(root, { onLeave, onSave, onSettings, onDraw, next = 'New game', looks }) {
+  constructor(root, { onLeave, onSave, onSettings, onDraw, onFold, next = 'New game', looks }) {
     this.root = root
     this.looks = looks
     this.onLeave = onLeave
     this.onSave = onSave
     this.onSettings = onSettings
     this.onDraw = onDraw
+    this.onFold = onFold
     this.next = next
     this.previewId = null
     this.logFollows = true
@@ -156,6 +162,7 @@ export class View {
     this.redrawArrows = () => this.drawArrows()
     this.onResize = () => {
       if (!this.table) return
+      if (this.small !== matchMedia(SMALL).matches) return this.draw(this.table)
       this.fit()
       this.drawArrows()
       this.scrollLog(this.log.scrollTop)
@@ -183,12 +190,14 @@ export class View {
       if (!e.target.closest('.menu, .can-act, .aim')) this.closeMenu()
     }
     addEventListener('pointerdown', this.onOutside)
+    this.onMove = e => { this.pointerAt = [e.clientX, e.clientY] }
+    addEventListener('mousemove', this.onMove)
     this.onClick = e => {
       // The second click of a double click would hit whatever has moved to this place.
       const last = this.lastClick
       const byKey = !e.clientX && !e.clientY
       const again = last && e.timeStamp - last.timeStamp < 350 && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < 6
-      if (again && !byKey && e.target.closest('.board, .phases, .window')) e.stopPropagation()
+      if (again && !byKey && e.target.closest('.board, .phases, .window, .stack')) e.stopPropagation()
       else this.lastClick = e
     }
     root.addEventListener('click', this.onClick, true)
@@ -199,6 +208,7 @@ export class View {
     removeEventListener('scroll', this.redrawArrows)
     removeEventListener('keydown', this.onKey)
     removeEventListener('pointerdown', this.onOutside)
+    removeEventListener('mousemove', this.onMove)
     this.root.removeEventListener('click', this.onClick, true)
   }
 
@@ -354,7 +364,10 @@ export class View {
       case 'mulligan': return info.taken ? `Keep this hand? Mulligans so far: ${info.taken}.` : 'Keep this hand?'
       case 'priority': {
         const top = view.stack.at(-1)
-        if (top && top.controller !== view.viewer) return `${names[top.controller]} is using ${top.name}. Respond?`
+        if (top && top.controller !== view.viewer) {
+          const at = top.targets.length ? ` on ${listed(top.targets.map(t => this.targetName(t)))}` : ''
+          return `${names[top.controller]} is using ${top.name}${at}.${this.byObject.size ? ' Respond?' : ''}`
+        }
         const hint = this.byObject.size ? 'Click a highlighted card to use it.' : 'You have nothing to use now.'
         return `${view.active === view.viewer ? 'Your move.' : `${names[view.active]}'s turn.`} ${hint}`
       }
@@ -387,6 +400,12 @@ export class View {
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': case 'declare_blockers': {
         const verb = kind === 'declare_attackers' ? 'attack' : 'block'
+        if (kind === 'declare_blockers') {
+          const by = attackersOf(view, decision.acts_for ?? view.viewer).map(a => name(a.attacker))
+          const attack = by.length ? `${listed(by)} ${by.length > 1 ? 'attack' : 'attacks'} you.` : ''
+          if (!this.byObject.size) return `${attack} You have nobody to block.`.trim()
+          if (!this.table.planned.length && this.table.canFight) return `${attack} Click your creatures to block.`.trim()
+        }
         const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
         return `Click your creatures to ${verb}.${more}`
       }
@@ -539,6 +558,8 @@ export class View {
     this.table = table
     this.state = table.state
     this.combat = table.combat
+    const sound = soundOf(table.fresh.splice(0), this.state.view.viewer)
+    if (sound && table.settings.sounds) play(sound)
     this.closeMenu()
     this.sortOptions()
     const { view } = this.state
@@ -552,17 +573,27 @@ export class View {
     const { id: focus, key } = document.activeElement?.dataset ?? {}
     const across = this.root.querySelector('.others')?.scrollLeft ?? 0
 
+    // What somebody else casts is worth a look, unless the player reads another card.
+    const top = this.stackItems().at(-1)
+    const reads = this.root.querySelector('.card:hover, .pile-zone:hover, .item:hover') && performance.now() - this.lookedAt < 4000
+    if (top && top.id !== this.topItem && top.controller !== me && !reads) this.previewId = top.id
+    this.topItem = top?.id
+
     this.drawn = new Set()
+    this.stack = this.stackZone()
+    // On a small screen the panel lies further down, so the stack belongs to the question there.
+    this.small = matchMedia(SMALL).matches
     const areas = others.map(id => this.area(id))
     const mine = this.area(me)
     this.preview = h('section.preview', { 'aria-label': 'Card details' })
     this.log = this.messages()
     this.arrows = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
     this.arrows.classList.add('arrows')
-    this.root.replaceChildren(h('div.table', {},
+    const { panel } = table.settings
+    this.root.replaceChildren(h(`div.table${panel ? '' : '.slim'}`, {},
       this.phases(),
       h('div.board', {}, h(`div.others${others.length > 1 ? '.many' : ''}`, {}, areas), mine),
-      h('aside', {}, this.preview, this.log, this.tools()),
+      h('aside', {}, this.preview, this.small ? null : this.stack, this.news(), this.log, this.tools(), this.fold(panel)),
       this.windows(),
       this.arrows))
     this.lives = view.players.map(p => p.life)
@@ -591,7 +622,7 @@ export class View {
 
   /** Makes the cards as big as their zone allows, and lets a full hand or stack overlap. */
   fit() {
-    const small = matchMedia('(max-width: 820px)').matches
+    const { small } = this
     const fields = [...this.root.querySelectorAll('.field')].map(field => {
       const rows = Math.max(2, field.querySelectorAll('.row').length)
       const size = small ? 96 : Math.min(190, Math.max(56, (field.clientHeight - 24 - 10 * rows) / rows))
@@ -609,16 +640,14 @@ export class View {
       })
     }
     show('fits')
-    const overlap = (zone, side, start, end) => {
+    for (const zone of this.root.querySelectorAll('.hand, .stack')) {
       const cards = [...zone.children]
-      if (cards.length < 2) return
-      const room = zone[`client${side}`] - 12 - cards.at(-1)[`offset${side}`]
-      const each = cards[0][`offset${side}`]
-      const step = Math.min(start(each), room / (cards.length - 1))
-      cards.slice(1).forEach(c => { c.style[end] = `${step - each}px` })
+      if (cards.length < 2) continue
+      const each = cards[0].offsetWidth
+      const room = zone.clientWidth - 12 - cards.at(-1).offsetWidth
+      const step = Math.min(each + 6, room / (cards.length - 1))
+      for (const c of cards.slice(1)) c.style.marginLeft = `${step - each}px`
     }
-    for (const hand of this.root.querySelectorAll('.hand')) overlap(hand, 'Width', w => w + 6, 'marginLeft')
-    for (const stack of this.root.querySelectorAll('.stack')) overlap(stack, 'Height', x => x * 0.4, 'marginTop')
   }
 
   /** Everything of one player. */
@@ -626,14 +655,16 @@ export class View {
     const { view, names, decision } = this.state
     const mine = seat === view.viewer
     const p = view.players[seat]
-    const parts = [this.counters(seat), this.info(seat), this.stack(seat), this.field(seat)]
+    const parts = [this.counters(seat), this.info(seat), this.field(seat)]
     if (mine) {
       // Whoever decides for somebody else plays their cards.
       const other = decision?.acts_for ?? null
       const cards = other === null ? view.hand : view.looking_at.filter(c => c.zone === 'hand' && c.owner === other)
       const hand = h('div.hand', { 'aria-label': other === null ? 'Your hand' : `The hand of ${names[other]}` }, cards.map(c => this.card(c)))
       // The prompt comes last, so that it knows which cards are already on the page.
-      parts.push(this.prompt(), hand)
+      const prompt = this.prompt()
+      if (this.small && this.stack) prompt.prepend(this.stack)
+      parts.push(prompt, hand)
     }
     return h(`section.area${mine ? '.mine' : ''}${view.active === seat ? '.active' : ''}${p.lost ? '.lost' : ''}`, { 'aria-label': names[seat] }, parts)
   }
@@ -692,7 +723,7 @@ export class View {
     if (kind === 'priority') for (const c of cards) this.drawn.add(c.id)
     const face = !count ? null : picture ? this.image(picture) : top ? h(`span.plain.${colorClass(top)}`, {}, top.now.name) : h('span.back')
     const inside = [h('span.lying', {}, face), h('b', {}, count), h('small', {}, label)]
-    const onmouseenter = () => top && this.showPreview(top.id)
+    const onmouseenter = e => top && this.lookAt(e, top.id)
     if (closed && !usable) return h('div.pile-zone', { title: `${label}: ${count} cards`, onmouseenter }, inside)
     const single = closed || (label === 'Command' && count === 1)
     const el = h(`button.pile-zone${usable ? '.can-act' : ''}`, {
@@ -774,7 +805,7 @@ export class View {
       onclick: () => { if (this.dragged) return; this.showPreview(card.id); if (onclick) onclick(); else if (options) this.pick(options, el) },
       oncontextmenu: e => { e.preventDefault(); this.showPreview(card.id); if (options) this.pick(options, el, true) },
       onpointerdown: e => { this.dragged = false; if (card.zone === 'hand' && options) this.drag(e, el, options) },
-      onmouseenter: () => this.showPreview(card.id),
+      onmouseenter: e => this.lookAt(e, card.id),
       onfocus: () => this.showPreview(card.id),
     },
     picture ? [h('span.under', {}, card.now.name), this.image(picture)] : [
@@ -820,13 +851,25 @@ export class View {
     return card.now.types.includes('creature') && (own?.power !== card.now.power || own?.toughness !== card.now.toughness)
   }
 
+  /** For a mouse that moves onto a card, but not for a card that is drawn under a mouse at rest. */
+  lookAt({ clientX, clientY }, id) {
+    if (clientX === this.pointerAt?.[0] && clientY === this.pointerAt[1]) return
+    this.lookedAt = performance.now()
+    this.showPreview(id)
+  }
+
   /** id: a card, something on the stack, or "name:Shock" for a card from the log. */
   showPreview(id) {
     this.previewId = id
+    // Without the panel, the card shows over the table, on the other side of it.
+    const at = this.root.querySelector(':is(.card, .pile-zone, .item):hover')?.getBoundingClientRect()
+    this.preview.classList.toggle('left', Boolean(at) && at.left + at.width / 2 > innerWidth / 2)
     const card = id === null ? null : this.find(id)
     if (!card) {
       const item = this.stackItems().find(i => i.id === id)
-      const picture = item ? this.stackPicture(item) : this.looks.pictures.get(String(id).replace(/^name:/, ''))
+      // What has left the stack meanwhile can still be read.
+      const picture = item ? this.stackPicture(item) : this.shown?.id === id ? this.shown.picture : this.looks.pictures.get(String(id).replace(/^name:/, ''))
+      if (item) this.shown = { id, picture }
       const source = item && this.find(item.source)
       this.preview.replaceChildren(...[
         picture ? h('div.big.pic', {}, this.image(picture)) : null,
@@ -958,24 +1001,37 @@ export class View {
     return title([cast.way && `cast with ${cast.way}`, ...paid].filter(Boolean).join(', '))
   }
 
-  /** This player's spells and abilities on the stack. The numbers tell the order. */
-  stack(seat) {
+  /** Folds the panel on the right away, or opens it again. */
+  fold(open) {
+    const words = open ? 'Fold this panel away' : 'Show the log and the options'
+    return h('button.fold', { title: words, 'aria-label': words, 'aria-expanded': open, 'data-key': 'fold', onclick: () => this.setPanel(!open) }, open ? '▸' : '◂')
+  }
+
+  setPanel(open) {
+    this.table.settings.panel = open
+    this.onSettings?.()
+    this.onFold?.(open)
+    this.draw(this.table)
+  }
+
+  /** The spells and abilities of everybody that wait to happen, or null. The next one comes first, and the numbers tell the order. */
+  stackZone() {
     const all = this.stackItems()
-    return h('div.stack', { 'aria-label': 'Stack', title: 'Stack: spells and abilities that wait to happen' }, all.map((s, i) => {
-      if (s.controller !== seat) return null
+    if (!all.length) return null
+    return h('div.stack', { role: 'group', 'aria-label': 'Stack', title: 'Stack: spells and abilities that wait to happen' }, all.map((s, i) => {
       const options = this.byObject.get(s.id)
       if (options) this.drawn.add(s.id)
       const picture = this.stackPicture(s)
       const ability = s.triggered || (s.kind && s.kind !== 'spell')
       const el = h(`${options ? 'button' : 'div'}.item${options ? '.can-act' : ''}${picture ? '.pic' : ''}`, {
         'data-id': s.id, title: [`${s.name} ${this.aims(s)}`, this.manner(s)].filter(Boolean).join('. '),
-        onmouseenter: () => this.showPreview(s.id), ...(options && { onclick: () => this.pick(options, el) }),
+        onmouseenter: e => this.lookAt(e, s.id), ...(options && { onclick: () => this.pick(options, el) }),
       },
       picture ? [h('span.under', {}, s.name), this.image(picture)] : h('span', {}, s.name),
       all.length > 1 ? h('b', { title: 'Order in which these happen' }, all.length - i) : null,
-      ability || s.draft ? h('small', {}, s.draft ? 'Choosing…' : 'Ability') : null)
+      h(`small.p${s.controller}`, {}, h('strong', {}, this.state.names[s.controller]), s.draft ? 'Choosing…' : ability ? 'Ability' : null))
       return el
-    }))
+    }).reverse())
   }
 
   prompt() {
@@ -989,6 +1045,7 @@ export class View {
       const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.watching ? 'You win!' : `${names[won]} wins.`
       return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, this.next)))
     }
+    if (table.hit) return h('div.prompt.asking.hit', {}, text(table.hit), h('div.buttons', {}, h('button.main', { onclick: () => table.goOn(), 'data-key': 'go on' }, 'Go on')))
     const { settings } = table
     const full = settings.fullControl ? '.full' : ''
     const control = table.watching ? null : h('button.switch', {
@@ -1017,7 +1074,8 @@ export class View {
     const { table } = this
     const { view, decision } = this.state
     const mine = fighters(view, decision.acts_for ?? view.viewer, this.combat).length
-    const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', 'No blocks']
+    const nobody = this.byObject.size ? 'No blocks' : 'Go on'
+    const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', nobody]
     return [
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
       table.attacks.length > 1 ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Pick the others' : 'Pick all') : null,
@@ -1213,8 +1271,8 @@ export class View {
     for (const [type, f] of Object.entries(heard)) addEventListener(type, f)
   }
 
-  /** The log. Names of cards show their picture. */
-  messages() {
+  /** A line for the log: names of players have their colour, and names of cards show their picture. */
+  line(text) {
     const { names } = this.state
     // In a game on a server, the pictures come one after the other.
     if (this.linkedCards !== this.looks.pictures.size) {
@@ -1223,11 +1281,29 @@ export class View {
       const safe = [...names, ...cards].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       this.linked = new RegExp(`(?<![\\p{L}\\d])(${safe.join('|')})(?![\\p{L}\\d])`, 'u')
     }
-    const line = text => text.split(this.linked).map((part, i) => {
+    return text.split(this.linked).map((part, i) => {
       if (i % 2 === 0) return part
       const seat = names.indexOf(part)
-      return seat >= 0 ? h(`strong.p${seat}`, {}, part) : h('span.link', { onmouseenter: () => this.showPreview(`name:${part}`) }, part)
+      return seat >= 0 ? h(`strong.p${seat}`, {}, part) : h('span.link', { onmouseenter: e => this.lookAt(e, `name:${part}`) }, part)
     })
+  }
+
+  /** In the player's turn: what the others did since the last one. */
+  news() {
+    const { table } = this
+    const { view } = this.state
+    if (view.active !== view.viewer || view.result || table.watching || this.newsRead === view.turn) return null
+    const lines = table.news.lines()
+    if (!lines.length) return null
+    const close = () => { this.newsRead = view.turn; this.draw(table) }
+    const title = table.news.again ? 'Since your last turn' : 'Before your first turn'
+    return h('section.news', { 'aria-label': title },
+      h('header', {}, h('h2', {}, title), h('button.quiet', { onclick: close, 'aria-label': 'Close', 'data-key': 'news' }, '✕')),
+      h('ul', {}, lines.map(l => h('li', {}, this.line(table.withNames(l))))))
+  }
+
+  /** The log of the whole game. */
+  messages() {
     const lines = []
     for (const text of this.table.log.slice(-500)) {
       if (lines.at(-1)?.text === text) lines.at(-1).times++
@@ -1236,7 +1312,7 @@ export class View {
     return h('ol.log', { 'aria-label': 'Game log' }, lines.map(({ text, times }) =>
       text.startsWith('---')
         ? h('li.turn', {}, text.replaceAll('---', '').trim())
-        : h('li', {}, line(text), times > 1 ? h('b', {}, ` ×${times}`) : null)))
+        : h('li', {}, this.line(text), times > 1 ? h('b', {}, ` ×${times}`) : null)))
   }
 
   tools() {
@@ -1259,7 +1335,10 @@ export class View {
         online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value); this.onSettings?.() } },
           option('900', 'slow', settings.delay), option('400', 'normal', settings.delay), option('0', 'instant', settings.delay))),
         check('endTurn', 'Wait for “End turn” in my turns'),
+        // A server does not wait for one player, so this is for games on this computer.
+        online ? null : check('hits', 'Stop when something hits me'),
         check('autoPay', 'Pay mana for me'),
+        check('sounds', 'Sounds'),
         Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
@@ -1278,7 +1357,7 @@ export class View {
     }
     this.arrows.replaceChildren()
     const spot = id => {
-      const el = this.root.querySelector(`.board [data-id="${id}"]`)
+      const el = this.root.querySelector(`.board [data-id="${id}"], .stack [data-id="${id}"]`)
       if (!el) return null
       const r = el.getBoundingClientRect()
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
