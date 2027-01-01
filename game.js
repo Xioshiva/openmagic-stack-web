@@ -70,6 +70,8 @@ export function autoChoice(state, settings, skip) {
   if (settings.fullControl) return undefined
   const stop = settings.stopAt?.[view.active === state.seat ? 'mine' : 'theirs'].includes(view.step)
   if (kind === 'declare_attackers' && skipping && !stop) return find(options, 'done')
+  // Nothing to decide, but the player has to see the cards that an effect shows.
+  if (kind === 'look') return undefined
   if (kind !== 'priority') {
     return options.length === 1 && options[0].choice === 'done' ? options[0] : undefined
   }

@@ -131,6 +131,31 @@ assert.equal(autoChoice(only('done'), { ...settings, fullControl: true }), undef
 assert.equal(autoChoice(state('draw', { controller: 0 }), { ...settings, fullControl: true }, nextTurn), undefined)
 assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).choice, 'auto_pay')
 
+// Cards that an effect shows are a question with one answer. The player has to see them, also while skipping.
+{
+  const shown = { ...state('precombat_main'), decision: { kind: { look: { source: 9 } }, options: [{ index: 0, choice: 'done' }] } }
+  for (const skip of [null, nextTurn]) assert.equal(autoChoice(shown, settings, skip), undefined)
+  const glance = {
+    name: 'Quick Glance', cost: '{G}', types: ['sorcery'],
+    spell: { effects: [{ look_at: { cards_in: { zone: 'hand', who: { target: 0 } } } }], targets: [{ what: { player: 'opponent' } }] },
+  }
+  engine.useCards(JSON.stringify([cards[0], glance]))
+  const deck = { main: [['Forest', 30], ['Quick Glance', 30]] }
+  const table = new Table(engine, { format: 'open', seed: 2, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }, { delay: 0, ...settings }, () => {})
+  await table.run()
+  const kind = () => kindOf(table.state.decision)[0]
+  for (let i = 0; kind() !== 'look' && i < 50; i++) {
+    const { options } = table.state.decision
+    await table.choose(['play_land', 'cast', 'target'].map(name => options.find(o => choiceOf(o)[0] === name)).find(Boolean) ?? options[0])
+  }
+  assert.equal(kind(), 'look')
+  const { looking_at: cardsSeen, players } = table.state.view
+  assert.equal(cardsSeen.length, players[1].hand_size)
+  assert(cardsSeen.length && cardsSeen.every(c => c.owner === 1 && c.zone === 'hand'))
+  await table.choose(table.state.decision.options[0])
+  assert.notEqual(kind(), 'look')
+}
+
 // The same in whole games. Ann never casts anything, so all questions come from the settings.
 {
   engine.useCards()
