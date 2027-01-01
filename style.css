@@ -161,6 +161,7 @@ div.pile-zone b { text-align: center; }
 .switch[aria-checked=true] { background: #b0382c; color: #fff; }
 .switch[aria-checked=true] i { background: radial-gradient(circle at 20px 50%, #fff 5px, #571b15 5.6px); }
 .prompt.full { box-shadow: inset 0 0 0 2px #b0382c; }
+.prompt.hit { box-shadow: inset 0 0 0 2px var(--attack); }
 .prompt.over { font-size: 1.15rem; font-weight: 600; }
 .prompt.over small { font-weight: 400; }
 
@@ -209,6 +210,7 @@ div.pile-zone b { text-align: center; }
 
 /* Side panel */
 aside { position: relative; border-left: 2px solid #1b1c20; background: var(--panel); padding: 10px 12px; display: grid; grid-template-rows: auto minmax(60px, 1fr) auto; gap: 8px; min-height: 0; font-size: .9rem; }
+aside:has(> .news) { grid-template-rows: auto auto minmax(60px, 1fr) auto; }
 .preview { overflow: auto; min-height: 218px; max-height: 66vh; display: grid; gap: 6px; align-content: start; }
 /* The back of a card lies next to the panel, but only while the mouse is on the card. */
 .other-side { display: none; position: absolute; z-index: 4; right: calc(100% + 10px); top: 10px; width: min(33.7vh, 266px); padding: 4px 4px 0; border-radius: 12px; background: #000c; text-align: center; pointer-events: none; }
@@ -225,6 +227,11 @@ aside { position: relative; border-left: 2px solid #1b1c20; background: var(--pa
 .big .title { display: flex; justify-content: space-between; gap: 8px; }
 .big .type { font-size: .8rem; color: #4b4b46; }
 .big .stats { margin-top: auto; align-self: flex-end; font-size: 1.25rem; }
+.news { max-height: 26vh; overflow: auto; border-radius: 3px; background: #1b1c20; box-shadow: inset 3px 0 0 var(--act); font-size: .82rem; }
+.news header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 2px 12px; background: #1b1c20; }
+.news header button { border: 0; padding: 0 8px; }
+.news ul { margin: 0; padding: 0 10px 8px 12px; list-style: none; display: grid; gap: 4px; }
+.news strong { color: var(--seat); font-weight: 600; }
 .log { margin: 0; padding: 6px 8px; list-style: none; overflow: auto; font-size: .82rem; background: #1b1c20; border-radius: 3px; }
 .log .turn { display: flex; align-items: center; gap: 8px; color: var(--soft); margin: 6px 0 2px; white-space: nowrap; }
 .log .turn::before, .log .turn::after { content: ""; flex: 1; border-top: 1px solid var(--line); }

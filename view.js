@@ -4,6 +4,8 @@
 // on the right.
 import { choiceOf, fighters, kindOf, steps } from './game.js'
 import { icon } from './icons.js'
+import { attackersOf, listed } from './news.js'
+import { play, soundOf } from './sounds.js'
 
 /** h('div.card', {title: 'x'}, child, 'text'). Text is never read as HTML. */
 export function h(tag, props = {}, ...children) {
@@ -354,7 +356,10 @@ export class View {
       case 'mulligan': return info.taken ? `Keep this hand? Mulligans so far: ${info.taken}.` : 'Keep this hand?'
       case 'priority': {
         const top = view.stack.at(-1)
-        if (top && top.controller !== view.viewer) return `${names[top.controller]} is using ${top.name}. Respond?`
+        if (top && top.controller !== view.viewer) {
+          const at = top.targets.length ? ` on ${listed(top.targets.map(t => this.targetName(t)))}` : ''
+          return `${names[top.controller]} is using ${top.name}${at}.${this.byObject.size ? ' Respond?' : ''}`
+        }
         const hint = this.byObject.size ? 'Click a highlighted card to use it.' : 'You have nothing to use now.'
         return `${view.active === view.viewer ? 'Your move.' : `${names[view.active]}'s turn.`} ${hint}`
       }
@@ -387,6 +392,12 @@ export class View {
       case 'pay_mana': return `Pay ${info.cost}${forSpell}.${info.life ? ` Automatically that costs ${info.life} life.` : ''}`
       case 'declare_attackers': case 'declare_blockers': {
         const verb = kind === 'declare_attackers' ? 'attack' : 'block'
+        if (kind === 'declare_blockers') {
+          const by = attackersOf(view, decision.acts_for ?? view.viewer).map(a => name(a.attacker))
+          const attack = by.length ? `${listed(by)} ${by.length > 1 ? 'attack' : 'attacks'} you.` : ''
+          if (!this.byObject.size) return `${attack} You have nobody to block.`.trim()
+          if (!this.table.planned.length && this.table.canFight) return `${attack} Click your creatures to block.`.trim()
+        }
         const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
         return `Click your creatures to ${verb}.${more}`
       }
@@ -539,6 +550,8 @@ export class View {
     this.table = table
     this.state = table.state
     this.combat = table.combat
+    const sound = soundOf(table.fresh.splice(0), this.state.view.viewer)
+    if (sound && table.settings.sounds) play(sound)
     this.closeMenu()
     this.sortOptions()
     const { view } = this.state
@@ -562,7 +575,7 @@ export class View {
     this.root.replaceChildren(h('div.table', {},
       this.phases(),
       h('div.board', {}, h(`div.others${others.length > 1 ? '.many' : ''}`, {}, areas), mine),
-      h('aside', {}, this.preview, this.log, this.tools()),
+      h('aside', {}, this.preview, this.news(), this.log, this.tools()),
       this.windows(),
       this.arrows))
     this.lives = view.players.map(p => p.life)
@@ -989,6 +1002,7 @@ export class View {
       const message = won === undefined ? 'The game is a draw.' : won === view.viewer && !table.watching ? 'You win!' : `${names[won]} wins.`
       return h('div.prompt.over', {}, text(message), h('div.buttons', {}, h('button.main', { onclick: this.onLeave }, this.next)))
     }
+    if (table.hit) return h('div.prompt.asking.hit', {}, text(table.hit), h('div.buttons', {}, h('button.main', { onclick: () => table.goOn(), 'data-key': 'go on' }, 'Go on')))
     const { settings } = table
     const full = settings.fullControl ? '.full' : ''
     const control = table.watching ? null : h('button.switch', {
@@ -1017,7 +1031,8 @@ export class View {
     const { table } = this
     const { view, decision } = this.state
     const mine = fighters(view, decision.acts_for ?? view.viewer, this.combat).length
-    const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', 'No blocks']
+    const nobody = this.byObject.size ? 'No blocks' : 'Go on'
+    const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', nobody]
     return [
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
       table.attacks.length > 1 ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Pick the others' : 'Pick all') : null,
@@ -1213,8 +1228,8 @@ export class View {
     for (const [type, f] of Object.entries(heard)) addEventListener(type, f)
   }
 
-  /** The log. Names of cards show their picture. */
-  messages() {
+  /** A line for the log: names of players have their colour, and names of cards show their picture. */
+  line(text) {
     const { names } = this.state
     // In a game on a server, the pictures come one after the other.
     if (this.linkedCards !== this.looks.pictures.size) {
@@ -1223,11 +1238,29 @@ export class View {
       const safe = [...names, ...cards].sort((a, b) => b.length - a.length).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       this.linked = new RegExp(`(?<![\\p{L}\\d])(${safe.join('|')})(?![\\p{L}\\d])`, 'u')
     }
-    const line = text => text.split(this.linked).map((part, i) => {
+    return text.split(this.linked).map((part, i) => {
       if (i % 2 === 0) return part
       const seat = names.indexOf(part)
       return seat >= 0 ? h(`strong.p${seat}`, {}, part) : h('span.link', { onmouseenter: () => this.showPreview(`name:${part}`) }, part)
     })
+  }
+
+  /** In the player's turn: what the others did since the last one. */
+  news() {
+    const { table } = this
+    const { view } = this.state
+    if (view.active !== view.viewer || view.result || table.watching || this.newsRead === view.turn) return null
+    const lines = table.news.lines()
+    if (!lines.length) return null
+    const close = () => { this.newsRead = view.turn; this.draw(table) }
+    const title = table.news.again ? 'Since your last turn' : 'Before your first turn'
+    return h('section.news', { 'aria-label': title },
+      h('header', {}, h('h2', {}, title), h('button.quiet', { onclick: close, 'aria-label': 'Close', 'data-key': 'news' }, '✕')),
+      h('ul', {}, lines.map(l => h('li', {}, this.line(table.withNames(l))))))
+  }
+
+  /** The log of the whole game. */
+  messages() {
     const lines = []
     for (const text of this.table.log.slice(-500)) {
       if (lines.at(-1)?.text === text) lines.at(-1).times++
@@ -1236,7 +1269,7 @@ export class View {
     return h('ol.log', { 'aria-label': 'Game log' }, lines.map(({ text, times }) =>
       text.startsWith('---')
         ? h('li.turn', {}, text.replaceAll('---', '').trim())
-        : h('li', {}, line(text), times > 1 ? h('b', {}, ` ×${times}`) : null)))
+        : h('li', {}, this.line(text), times > 1 ? h('b', {}, ` ×${times}`) : null)))
   }
 
   tools() {
@@ -1259,7 +1292,10 @@ export class View {
         online ? null : h('label', {}, 'Speed ', h('select', { onchange: e => { settings.delay = Number(e.target.value); this.onSettings?.() } },
           option('900', 'slow', settings.delay), option('400', 'normal', settings.delay), option('0', 'instant', settings.delay))),
         check('endTurn', 'Wait for “End turn” in my turns'),
+        // A server does not wait for one player, so this is for games on this computer.
+        online ? null : check('hits', 'Stop when something hits me'),
         check('autoPay', 'Pay mana for me'),
+        check('sounds', 'Sounds'),
         Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),

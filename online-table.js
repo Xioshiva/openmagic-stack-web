@@ -102,7 +102,7 @@ export class OnlineTable extends AnyTable {
   async take(update) {
     if (update.missed) this.log.push('Some lines are missing here.')
     if (update.undone) this.log.push('The server went back to a moment before this. The game goes on from there.')
-    for (const { text } of update.events) if (typeof text === 'string') this.log.push(this.withNames(text, update.names))
+    this.hear(update.events, update.seat, update.names)
     this.newest = update
     this.renewStops()
     if (this.learning) return
