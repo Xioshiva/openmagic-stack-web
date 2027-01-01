@@ -3,11 +3,12 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { DeckField, OWN } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
+import { waitFor } from './loading.js'
 import { connect, joinScreen } from './lobby.js'
 import { rememberedSeat } from './online.js'
 import { OnlinePage } from './online-page.js'
 import { packs } from './packs/index.js'
-import { findPictures, findTokens } from './pictures.js'
+import { loadPictures } from './pictures.js'
 import { save, saved, tabStorage } from './storage.js'
 import { h, pictureKey, View } from './view.js'
 
@@ -193,46 +194,34 @@ async function startScreen() {
   }
 }
 
-/**
- * What the view needs to know about the cards: definitions, and pictures for
- * these decks. `more` is done when the pictures of tokens are there too.
- */
-async function findLooks(pack, decks) {
+/** What the view needs to know about the cards. The pictures come later. */
+function findLooks(pack) {
   // Card numbers in the engine's messages are positions in this list.
   const names = JSON.parse(engine.cardNames())
-  const all = new Set(names)
   const known = new Map()
-  const read = name => {
-    if (!known.has(name)) known.set(name, JSON.parse(engine.card(name)))
-    return known.get(name)
-  }
-  const definition = number => definitionOf(number, front => read(names[front]))
-  const looks = { definition, credit: pack.credit, pictures: new Map() }
-  if (!pack.pictures) return looks
+  const definition = number => definitionOf(number, front => {
+    if (!known.has(front)) known.set(front, JSON.parse(engine.card(names[front])))
+    return known.get(front)
+  })
+  return { definition, credit: pack.credit, pictures: new Map() }
+}
 
-  const { printings = {} } = pack.pictures
-  const inDecks = new Set(decks.flatMap(d => [...d.main, ...d.sideboard ?? []].map(([name]) => name).concat(d.commanders ?? [])))
-  try {
-    looks.pictures = await findPictures([...inDecks].map(name => ({
-      key: pictureKey({ name }), name, set: printings[name], faces: read(name).faces?.map(f => f.name),
-    })))
-  } catch (e) {
-    console.warn('No card pictures:', e)
-    return { ...looks, failed: true }
-  }
+/** The cards in these decks and the tokens that they can make, as `loadPictures` takes them, in the order of the decks. */
+function comingUp({ pictures }, decks) {
+  if (!pictures) return { cards: [], tokens: [] }
+  const { printings = {} } = pictures
+  const all = new Set(JSON.parse(engine.cardNames()))
+  const inDecks = new Set(decks.flatMap(d => [...d.commanders ?? [], ...[...d.main, ...d.sideboard ?? []].map(([name]) => name)]))
   // Grows while it is read, because tokens can make other tokens.
-  const made = new Set(inDecks)
-  const tokens = new Set()
-  for (const name of made) {
-    for (const token of tokensOf(read(name)).filter(t => all.has(t))) {
-      tokens.add(token)
-      made.add(token)
-    }
+  const made = new Map([...inDecks].map(name => [name, JSON.parse(engine.card(name))]))
+  for (const card of made.values()) {
+    for (const token of tokensOf(card)) if (all.has(token) && !made.has(token)) made.set(token, JSON.parse(engine.card(token)))
   }
-  looks.more = findTokens([...tokens].map(name => ({ key: pictureKey(read(name)), card: read(name) })), looks.pictures)
-    .catch(e => console.warn('No token pictures:', e))
-  for (const { url } of looks.pictures.values()) new Image().src = url
-  return looks
+  const [cards, tokens] = [[...made].filter(([name]) => inDecks.has(name)), [...made].filter(([name]) => !inDecks.has(name))]
+  return {
+    cards: cards.map(([name, card]) => ({ key: pictureKey({ name }), name, set: printings[name], faces: card.faces?.map(f => f.name) })),
+    tokens: tokens.map(([, card]) => ({ key: pictureKey(card), card })),
+  }
 }
 
 /** The tokens that a card can make. */
@@ -286,11 +275,25 @@ async function play(setup, pack, guest, record = null) {
   const guests = {}
   const before = root.firstElementChild
   let looks
+  let view
   try {
     await withCards(packs[pack], () => {})
     for (const [i, seat] of seats.entries()) if (guest && seat.bot) guests[i] = await players[guest].join({ seat: i, deck: seat.deck })
-    looks = await findLooks(packs[pack], seats.map(s => s.deck))
-    if (before !== root.firstElementChild) throw new Error('The player went somewhere else meanwhile.')
+    const shown = await withCards(packs[pack], () => {
+      looks = findLooks(packs[pack])
+      return comingUp(packs[pack], seats.map(s => s.deck))
+    })
+    const start = await waitFor(tell => {
+      const loading = loadPictures(shown, looks.pictures, (...far) => { tell(...far); view?.drawSoon() })
+      loading.catch(e => {
+        console.warn('Not all card pictures:', e)
+        looks.failed = true
+        view?.drawSoon()
+      })
+      return loading
+    })
+    // Nothing to tell: the player went back, or somewhere else.
+    if (!start || before !== root.firstElementChild) throw new Error('')
   } catch (e) {
     for (const g of Object.values(guests)) g.close?.()
     throw e
@@ -305,7 +308,7 @@ async function play(setup, pack, guest, record = null) {
     save('game', { pack, guest, at: Date.now(), record: game.record() })
   }
   settings.fullControl = false
-  const view = new View(root, {
+  view = new View(root, {
     looks,
     onSettings: saveSettings,
     onLeave() {
@@ -324,7 +327,6 @@ async function play(setup, pack, guest, record = null) {
     throw e
   }
   table.run()
-  looks.more?.then(() => view.drawSoon())
 }
 
 /** Gives the player a file that replays a game. */
@@ -377,6 +379,12 @@ class RoomCards {
   async read(text, format) {
     await ready
     return readList(this.packs[0], text, format)
+  }
+
+  /** What can come up with a deck, see comingUp. */
+  async pictures(list) {
+    await ready
+    return withCards(this.packs[0], () => comingUp(this.packs[0], [JSON.parse(engine.importDeck(list)).deck]))
   }
 }
 

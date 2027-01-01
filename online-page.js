@@ -4,7 +4,7 @@ import { definitionOf } from './game.js'
 import { ask, copyButton, Lobby, refocus, signsOf } from './lobby.js'
 import { OnlineTable, sentence } from './online-table.js'
 import { packs } from './packs/index.js'
-import { findPictures, findTokens } from './pictures.js'
+import { findPictures, findTokens, hold } from './pictures.js'
 import { saved } from './storage.js'
 import { h, pictureKey, View } from './view.js'
 import { listen, whyNot } from './voice.js'
@@ -23,6 +23,7 @@ export class OnlinePage {
    */
   constructor(root, online, { settings, onSettings, saveRecord, onEnd, cards }) {
     Object.assign(this, { online, settings, onSettings, saveRecord, onEnd, cards })
+    this.looks = new ServerCards(online, cards)
     /** How loud everybody speaks, by seat. */
     this.levels = []
     this.banner = h('div.banner', { role: 'status', hidden: true })
@@ -47,9 +48,12 @@ export class OnlinePage {
       this.game?.close()
       this.lobby = null
       this.game = new OnlineGame(this, room)
+      // After the page was loaded again, this is still to do.
+      this.looks.expect(saved('online-deck')?.list ?? '')
     } else if (!this.game && !this.lobby) {
       this.lobby = new Lobby(this.online, {
         chat: this.chat.element, voice: this.voice.element, cards: this.cards, onLeave: () => this.leave(),
+        onDeck: list => this.looks.expect(list),
       })
       this.place.replaceChildren(this.lobby.element)
     }
@@ -118,6 +122,7 @@ export class OnlinePage {
     this.ended = true
     clearInterval(this.clock)
     for (const end of this.ends) end()
+    this.looks.closed = true
     this.game?.close()
     this.voice.stop()
     this.online.forget()
@@ -128,15 +133,23 @@ export class OnlinePage {
 
 // ---- The game ----
 
-/** What the view needs to know about cards: definitions from the server, and pictures as they come up. */
+/**
+ * What the view needs to know about cards: definitions from the server, and pictures. Those of the
+ * player's own deck load while they wait in the room, all others when the cards come up, because
+ * nobody knows before what the others play.
+ */
 class ServerCards {
-  constructor(online, onNew) {
+  /** cards: see RoomCards in main.js. */
+  constructor(online, cards) {
     this.online = online
-    this.onNew = onNew
+    this.cards = cards
+    /** Called when there is something new to show. */
+    this.onNew = () => {}
     this.pictures = new Map()
     this.credit = packs.real?.credit
     this.printings = Object.assign({}, ...Object.values(packs).map(p => p.pictures?.printings))
     this.known = new Map()
+    /** What to look up, by the key of the picture, as findPictures or findTokens take it. */
     this.wanted = new Map()
     this.definition = number => definitionOf(number, front => this.known.get(front) ?? unknown)
   }
@@ -148,39 +161,35 @@ class ServerCards {
     for (const n of fronts) {
       const card = tidy(this.online.definitions.get(n))
       this.known.set(n, card)
-      if (card.name) this.wanted.set(pictureKey(card), card)
+      const { name, faces } = card
+      const key = pictureKey(card)
+      if (name) this.wanted.set(key, card.token ? { key, card } : { key, name, set: this.printings[name], faces: faces?.map(f => f.name) })
     }
     this.findPictures()
   }
 
-  /** Looks for the pictures of a deck list before its cards come up. */
-  expect(list) {
-    for (const [, name] of list.matchAll(/^\s*\d+x?\s+(.+?)\s*$/gm)) this.wanted.set(name, { name })
+  /** Loads the pictures of a deck and its tokens before its cards come up. */
+  async expect(list) {
+    try {
+      const { cards, tokens } = await this.cards.pictures(list)
+      for (const w of [...cards, ...tokens]) this.wanted.set(w.key, w)
+    } catch (e) {
+      console.warn('The pictures of this deck come later:', e)
+    }
     this.findPictures()
   }
 
   async findPictures() {
     if (this.busy) return
     this.busy = true
+    const use = (w, found) => hold(w, found, this.pictures).then(() => found.size && this.onNew())
     try {
       while (this.wanted.size && !this.closed) {
-        const batch = [...this.wanted].filter(([key]) => !this.pictures.has(key)).slice(0, 75)
-        const cards = batch.filter(([, c]) => !c.token)
-        const tokens = batch.filter(([, c]) => c.token)
-        if (!batch.length) this.wanted.clear()
-        for (const [key] of batch) this.wanted.delete(key)
-        const found = cards.length ? await findPictures(cards.map(([key, { name, faces }]) =>
-          ({ key, name, set: this.printings[name], faces: faces?.map(f => f.name) }))) : []
-        for (const [key, picture] of found) {
-          this.pictures.set(key, picture)
-          new Image().src = picture.url
-        }
-        if (found.size) this.onNew()
-        if (tokens.length) await findTokens(tokens.map(([key, card]) => ({ key, card })), this.pictures)
-        if (tokens.length) this.onNew()
+        const batch = [...this.wanted.values()].filter(({ key }) => !this.pictures.has(key))
+        this.wanted.clear()
+        await findPictures(batch.filter(w => !w.card), use)
+        await findTokens(batch.filter(w => w.card), use)
         this.failed = false
-        // Scryfall asks for a pause between questions.
-        await wait(500)
       }
     } catch (e) {
       console.warn('No card pictures:', e)
@@ -210,8 +219,8 @@ class OnlineGame {
     this.page = page
     this.online = online
     this.number = room.game
-    this.cards = new ServerCards(online, () => this.view.drawSoon())
-    this.cards.expect(saved('online-deck')?.list ?? '')
+    this.cards = page.looks
+    this.cards.onNew = () => this.view.drawSoon()
     settings.fullControl = false
 
     this.people = h('ul.people')
@@ -347,7 +356,7 @@ class OnlineGame {
 
   close() {
     this.closed = true
-    this.cards.closed = true
+    this.cards.onNew = () => {}
     document.title = pageTitle
     this.table.close()
     this.view.destroy()

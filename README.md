@@ -121,7 +121,8 @@ the voice channel. Then nobody has to turn on anything.
 | `storage.js` | What the browser remembers |
 | `start.js` | Starts the page. Replace it to add players of your own |
 | `packs/` | The cards and decks to choose from. Each pack can be taken out, see [its README](packs/README.md) |
-| `pictures.js` | Looks up card pictures on Scryfall for packs that ask for them |
+| `pictures.js` | Looks up card pictures on Scryfall for packs that ask for them, and loads them |
+| `loading.js` | Waits for the pictures of all decks before a game, but not for long |
 | `engine/` | The engine, as a git submodule at the commit that this page was tested with |
 | `test.mjs` | Plays whole games through `game.js`: `node test.mjs` |
 | `test-online.mjs` | Plays whole games with others, on a small server written in JavaScript: `node test-online.mjs`. With the path of a real server after it, on that one |

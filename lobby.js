@@ -158,10 +158,14 @@ function signsFor(seat) {
 export const signsOf = seat => signsFor(seat).map(([word, title]) => h(`span.sign${word === 'bot' ? '' : '.now'}`, { title }, word))
 
 export class Lobby {
-  /** parts: elements that the lobby shows, and that live longer: {chat, voice}. cards: see RoomCards in main.js. */
-  constructor(online, { chat, voice, cards, onLeave }) {
+  /**
+   * parts: elements that the lobby shows, and that live longer: {chat, voice}. cards: see RoomCards in main.js.
+   * onDeck(list): called when the player has given their deck to the server, or one to a bot.
+   */
+  constructor(online, { chat, voice, cards, onLeave, onDeck }) {
     this.online = online
     this.cards = cards
+    this.onDeck = onDeck
     const { welcome } = online
     /** The list that the server has. */
     this.sent = null
@@ -293,6 +297,7 @@ export class Lobby {
       if (list !== this.sent) await this.online.request('deck', { list, name })
       this.sent = list
       save('online-deck', { name, list, own: this.deck.own })
+      this.onDeck(list)
       await this.online.request('ready', { ready: true })
     } catch (e) {
       const all = e.problems?.length ? e.problems.map(p => p.message) : [e.message]
@@ -317,6 +322,7 @@ export class Lobby {
     const { room, welcome } = this.online
     const seat = room.seats.findIndex(s => s.kind === 'free')
     this.act('bot', { seat, bot: welcome.bots[0], list: deck.list })
+    this.onDeck(deck.list)
     // The next one gets another deck.
     if (decks[value]) this.botDeck.value = (Number(value) + 1) % decks.length
   }
