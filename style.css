@@ -210,11 +210,14 @@ div.pile-zone b { text-align: center; }
 .marks [data-kind=green] { background: #7ed067; }
 .marks [data-kind=red] { background: #f07a63; }
 .marks [data-kind=blue] { background: #83bdf0; }
+.gains { position: absolute; left: 3%; right: 3%; top: 55%; display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.gains i { max-width: 100%; padding: 0 4px; border-radius: 3px; background: #000d; color: #9df0a8; font-style: normal; font-weight: 600; font-size: 10.5px; line-height: 1.25; text-align: center; text-wrap: balance; }
 .hurt { position: absolute; left: 2px; bottom: calc(5% + 20px); padding: 0 4px; border-radius: 3px; background: #b32020; color: #fff; font-size: 11px; }
 .can-act { cursor: pointer; box-shadow: 0 0 0 2px #17181b, 0 0 0 4px var(--act); }
 .can-tap { cursor: pointer; }
 :is(.can-act, .can-tap):hover { filter: brightness(1.1); }
 .tapped .stats { right: -6px; top: 10px; bottom: auto; rotate: -90deg; }
+.tapped .gains { left: 62%; right: auto; top: 50%; width: 92%; translate: -50% -50%; rotate: -90deg; }
 .tapped .hurt { left: auto; right: 18px; top: 14px; bottom: auto; rotate: -90deg; transform-origin: right top; }
 .card.away { opacity: .4; filter: grayscale(1); }
 .card.leaving { isolation: isolate; }

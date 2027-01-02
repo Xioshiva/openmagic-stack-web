@@ -90,6 +90,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
   card to use it, and hold it to read it. Of several opponents, one shows their cards: tap a name for another.
   The log, the options and the stops open with the buttons **☰** and **Stops**.
 - At the beginning of your turn, the panel on the right lists what everybody did since your last one.
+- What a card has gained beyond its print, such as indestructible until the end of the turn, stands on it in green.
+  Beside the large card it says **Now: …** and **Now without: …**
 - Under the picture of a card stands what its keywords and other words of the game mean. When you know them
   all, turn off **Explain the words on cards** under Options.
 - **Sounds** under Options are short signs that it is your turn, that somebody attacks, or that you lose life.
@@ -145,6 +147,7 @@ the server hands out instead.
 | File | What it does |
 |---|---|
 | `game.js` | Runs a game: messages, bots, when to ask the player. Knows nothing about the page |
+| `gained.js` | What a card has at the moment beyond its print, in words |
 | `news.js` | What others did since the player's last turn, and what they took from the player |
 | `sounds.js` | Which event has a sound, and plays it. There are no sound files |
 | `view.js`, `icons.js`, `style.css` | Draw the game. Replace these for your own graphics |
