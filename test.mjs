@@ -324,6 +324,17 @@ for (const thing of ['cast_as', 'play_land_as', 'pay_extra', 'choose_cost', '{2}
   is(after([1, 2, 3], ['p1', -1]), [0, 2, 4])
 }
 
+// Cards that send players into a dungeon find one, and those with stickers have some.
+await withCards(packs.real, () => {
+  const deck = JSON.parse(engine.parseDeck('20 Plains\n20 Veteran Dungeoneer'))
+  const game = new engine.GameSession(json({ format: 'open', seed: 3, seats: ['Ann', 'Ben'].map(name => ({ name, deck, bot: 'rules' })) }))
+  game.runBots(3000)
+  const { events } = JSON.parse(game.handle(0, '{"type": "look"}'))
+  assert(events.some(e => e.text?.includes(' ventures into ')))
+  const names = new Set(JSON.parse(engine.cardNames()))
+  assert(names.has('Lost Mine of Phandelver') && names.has('Goblin Coward Parade'))
+})
+
 // Who begins, if that is not left to chance. The record of such a game goes on like any other.
 await withCards(packs.real, async () => {
   const deck = { main: [['Forest', 60]] }

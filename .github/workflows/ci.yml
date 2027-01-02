@@ -26,7 +26,7 @@ jobs:
       - name: Play games with others
         run: node test-online.mjs
       - name: Make the page as one file
-        run: mkdir site && ./bundle.sh site/index.html
+        run: mkdir site && ./bundle.sh site/index.html && cp preview.jpg site/ # the picture that other sites show beside a link
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@v4
         with:
