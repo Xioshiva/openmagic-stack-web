@@ -1568,7 +1568,7 @@ export class View {
   /** Once the game is over: what the players had in hand, and what they would have drawn. */
   afterGame() {
     const { table } = this
-    const { after } = table
+    const after = table.after?.sort((a, b) => b.mine - a.mine)
     if (!after) return null
     const button = (label, key, seat, more) => h('button', { 'data-key': `${key} ${seat}`, onclick: () => (key === 'draw' ? table.nextCard(seat) : table.showHand(seat)), ...more }, label)
     const draw = ({ seat, name, mine, left }) => button(mine ? 'Draw a card' : `Draw for ${name}`, 'draw', seat, { disabled: !left, title: `Shows what would have come next. ${left} ${left === 1 ? 'card is' : 'cards are'} left` })
@@ -1576,7 +1576,7 @@ export class View {
     const row = (label, cards) => [h('h3', {}, label), cards.length ? h('div.cards', {}, cards.map(c => this.looseCard(c))) : h('p.small', {}, 'Nothing.')]
     return [
       // Above the cards, so that they stay where they are.
-      h('div.buttons.draws', {}, after.filter(a => a.mine || a.bot).sort((a, b) => b.mine - a.mine).flatMap(a => [a.mine || a.shown ? draw(a) : null, reveal(a)])),
+      h('div.buttons.draws', {}, after.filter(a => a.mine || a.bot).flatMap(a => [a.mine || a.shown ? draw(a) : null, reveal(a)])),
       h('div.after', {}, after.flatMap(({ name, mine, hand, next }) => [
         ...hand ? row(mine ? 'Your hand, for everybody to see' : `${name}'s hand`, hand) : [],
         ...next.length ? row(mine ? 'You would have drawn' : `${name} would have drawn`, next) : [],

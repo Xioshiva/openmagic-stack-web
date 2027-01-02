@@ -10,7 +10,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { BUILT_IN, autoChoice, definitionOf, kindOf, steps } from './game.js'
 import { whyOut } from './news.js'
 import { Online } from './online.js'
-import { cardsIn, OnlineTable } from './online-table.js'
+import { cardsIn, OnlineTable, ropeOf } from './online-table.js'
 import starter from './packs/starter.js'
 import { loudness, Speech } from './voice.js'
 
@@ -77,7 +77,7 @@ class StandInSocket {
     }
     switch (type) {
       case 'hello':
-        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'payment'] })
+        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'emote', 'payment'] })
         return done()
       case 'create': case 'join':
         this.seat = room.seats.length
@@ -111,6 +111,9 @@ class StandInSocket {
       case 'choose': return act({ type, revision: m.revision, option: m.option })
       case 'take_back': return act({ type, revision: m.revision })
       case 'concede': case 'concede_match': case 'next_card': case 'show_hand': return act({ type })
+      case 'emote':
+        for (const s of room.seats) s.socket?.say({ type: 'emoted', seat: this.seat, emote: m.emote })
+        return done()
       case 'payment':
         this.say({ ...JSON.parse(room.game.handle(this.seat, JSON.stringify({ type, revision: m.revision, option: m.option }))), id })
         return done()
@@ -480,6 +483,21 @@ const story = async p => {
   assert.deepEqual([...cardsIn({ view, after: [{ hand: [3, 4], next: [5], left: 2 }, { left: 1 }] })], [3, 4, 5, 268435459])
 }
 
+// The rope shows for the last 20 seconds of each decision, and for half of them if they are short. Then the reserve runs.
+{
+  const clock = { seat: 1, free_ms: 90_000, reserve_ms: [300_000, 200_000] }
+  const limit = { free_s: 90, reserve_s: 300 }
+  assert.equal(ropeOf(clock, limit, 69_000), null)
+  assert.deepEqual(ropeOf(clock, limit, 80_000), { seat: 1, spare: false, left: 10_000, part: 0.5 })
+  assert.deepEqual(ropeOf(clock, limit, 140_000), { seat: 1, spare: true, left: 150_000, part: 0.5 })
+  assert.deepEqual(ropeOf(clock, limit, 500_000), { seat: 1, spare: true, left: 0, part: 0 })
+  assert.equal(ropeOf({ ...clock, free_ms: 20_000 }, { free_s: 20, reserve_s: 0 }, 9_000), null)
+  assert.equal(ropeOf({ ...clock, free_ms: 20_000 }, { free_s: 20, reserve_s: 0 }, 15_000).part, 0.5)
+  assert.equal(ropeOf({ ...clock, reserve_ms: [0, 0] }, { free_s: 20, reserve_s: 0 }, 95_000).part, 0)
+  // Nobody decides, or nobody has to hurry.
+  for (const [c, l] of [[{ ...clock, seat: null }, limit], [undefined, limit], [clock, null], [clock, undefined]]) assert.equal(ropeOf(c, l, 100_000), null)
+}
+
 const server = program && spawn(program, ['--listen', address, '--no-data', '--requests', '5000'], { stdio: 'ignore' })
 try {
   for (let i = 0; program && i < 100; i++) {
@@ -588,6 +606,13 @@ try {
     // Only Ann decides about hers.
     await ben.table.showHand(0)
   } else assert.equal(ann.table.after, null)
+  if (ann.online.can('emote')) {
+    const seen = []
+    for (const { online } of players) online.on('emoted', m => seen.push([online.room.you, m.seat, m.emote]))
+    await ben.online.emote('good_game')
+    await until('the emote', () => seen.length === 2)
+    assert.deepEqual(seen.sort(), [[0, 1, 'good_game'], [1, 1, 'good_game']])
+  }
   for (const p of players) { p.table.close(); p.online.close() }
   console.log(`ok: ${total.choices} choices on ${program ? 'the server' : 'the stand-in'}`)
 } finally {

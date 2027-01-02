@@ -7,12 +7,8 @@ import { sentence } from './online-table.js'
 import { save, saved, tabStorage } from './storage.js'
 import { ask, h } from './view.js'
 
-const clocks = [
-  ['no time limit', null],
-  ['15 s each time, 5 min in reserve', { free_s: 15, reserve_s: 300 }],
-  ['30 s each time, 10 min in reserve', { free_s: 30, reserve_s: 600 }],
-  ['60 s each time, 20 min in reserve', { free_s: 60, reserve_s: 1200 }],
-]
+const limit = (free_s, reserve_s) => [`${free_s} s each time, ${reserve_s % 60 ? `${reserve_s} s` : `${reserve_s / 60} min`} in reserve`, { free_s, reserve_s }]
+const clocks = [['no time limit', null], limit(90, 300), limit(45, 120), limit(20, 60)]
 const lengths = [['one game', 1], ['best of three', 3]]
 const speeds = [['slow', 900], ['normal', 400], ['instant', 0]]
 
@@ -186,7 +182,10 @@ export class Lobby {
       onchange: change('best_of'),
       title: 'In a best of three, whoever wins two games wins the match. Between them, you can exchange cards with your sideboard',
     })
-    this.clock = select('clock', { onchange: change('clock') })
+    this.clock = select('clock', {
+      onchange: change('clock'),
+      title: 'For each decision. Whoever needs longer uses up their reserve, which is for the whole game. After that, the game goes on without their answer',
+    })
     this.pace = select('pace', { onchange: change('pace_ms') })
     this.locked = h('input', { type: 'checkbox', name: 'locked', onchange: e => this.setOptions({ locked: e.target.checked }) })
     this.rules = h('fieldset', {}, h('legend', {}, 'Rules of this room'), h('div.fields', {},
@@ -342,7 +341,9 @@ export class Lobby {
     // A match is for two players, and formats with commanders have no sideboards. An older server knows no matches.
     this.length.parentNode.hidden = !now.best_of || Boolean(format?.commander) || taken > 2
     fill(this.length, lengths, now.best_of ?? 1)
-    fill(this.clock, clocks, now.clock ?? null)
+    // Somebody can have chosen other times before.
+    const others = now.clock && !clocks.some(([, c]) => c?.free_s === now.clock.free_s && c.reserve_s === now.clock.reserve_s)
+    fill(this.clock, others ? [...clocks, limit(now.clock.free_s, now.clock.reserve_s)] : clocks, now.clock ?? null)
     fill(this.pace, speeds, now.pace_ms)
     this.locked.checked = Boolean(now.locked)
   }
