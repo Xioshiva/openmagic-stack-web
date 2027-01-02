@@ -438,13 +438,31 @@ await withCards(packs.real, async () => {
     return table
   }
   const two = await start('Ben')
-  assert.equal(two.ending, null)
+  assert.deepEqual([two.ending, two.after], [null, null])
+  two.nextCard(0)
+  assert.equal(two.after, null)
   await two.concede()
   assert.deepEqual(two.ending, {
     head: 'The game is over', title: 'Ben wins', why: 'You gave up before the first turn.', over: true,
     players: [{ seat: 0, name: 'Ann', life: 20, lost: true, words: 'gave up before the first turn' }, { seat: 1, name: 'Ben', life: 20, lost: false, words: 'won' }],
   })
   assert(two.log.includes('Ann gave up'))
+
+  // Then they look at what nobody played: the next cards, and the hand of the bot.
+  const forest = two.state.view.hand[0].card
+  const [mine, bots] = two.after
+  assert.deepEqual(mine, { seat: 0, name: 'Ann', mine: true, bot: false, shown: false, hand: null, next: [], left: 53 })
+  assert.deepEqual(bots, { ...mine, seat: 1, name: 'Ben', mine: false, bot: true })
+  two.nextCard(0)
+  two.nextCard(0)
+  assert.deepEqual(two.after, [{ ...mine, next: [forest, forest], left: 51 }, bots])
+  two.showHand(1)
+  two.nextCard(1)
+  two.showHand(0)
+  assert.deepEqual(two.after[1], { ...bots, shown: true, hand: Array(7).fill(forest), next: [forest], left: 52 })
+  assert.deepEqual([two.after[0].hand.length, two.log.slice(-2)], [7, ['Ben shows their hand', 'Ann shows their hand']])
+  for (let i = 0; i < 60; i++) two.nextCard(0)
+  assert.deepEqual([two.after[0].next.length, two.after[0].left, two.ending.title], [53, 0, 'Ben wins'])
   assert.equal(new Guide().lesson(two).title, 'You gave up this game')
 
   const four = await start('Ben', 'Cat')

@@ -227,6 +227,26 @@ export class AnyTable {
     return Boolean(this.between) && !this.watching && !this.between.ready[this.state.seat]
   }
 
+  /**
+   * After a game, what there is to see of the cards that nobody played, for each player, or null: see "After the game" in
+   * engine/docs/SESSION.md. {seat, name, mine, bot, shown, hand, next, left}, where `hand` has the numbers of the cards
+   * once everybody may see them, and `next` those that came off the library since. `left` is how many are still there.
+   */
+  get after() {
+    const { after, names, seat: me, view } = this.state ?? {}
+    if (!view?.result || !after?.length) return null
+    return after.map(({ hand, next = [], left, shown }, seat) => ({
+      seat, name: names[seat], mine: seat === me && !this.isBot(seat), bot: this.isBot(seat), shown, hand: shown && hand ? hand : null, next, left,
+    }))
+  }
+
+  /** Writes down who shows their hand in this update, and did not in the one `before`. */
+  hearShown({ after = [], names }, before) {
+    for (const [seat, { shown }] of after.entries()) {
+      if (shown && !before?.after?.[seat]?.shown) this.log.push(`${names[seat]} shows their hand`)
+    }
+  }
+
   /** Forgets what was only about the game before. Comes before the first events of a new one. */
   newGame({ game }) {
     this.news = null
@@ -803,6 +823,7 @@ export class Table extends AnyTable {
     this.error = null
     const { match } = answer
     if (match && match.game !== this.match?.game) this.newGame(match)
+    this.hearShown(answer, this.state)
     this.state = answer
     this.seen = answer.seen
     this.happened = answer.events
@@ -816,6 +837,26 @@ export class Table extends AnyTable {
   async payment(option) {
     const request = { type: 'payment', revision: this.state.revision, ...(option && { option: option.index }) }
     return JSON.parse(this.game.handle(0, JSON.stringify(request))).payment ?? null
+  }
+
+  isBot(seat) {
+    return this.bots[seat]
+  }
+
+  /** After a game: turns up the card that this player would have drawn next. They are the player or a bot. */
+  nextCard(seat) {
+    this.askAfter('next_card', seat)
+  }
+
+  /** After a game: everybody may see the hand of the player or of a bot, and what comes off their library. */
+  showHand(seat) {
+    this.askAfter('show_hand', seat)
+  }
+
+  askAfter(type, seat) {
+    this.game.handle(seat, JSON.stringify({ type }))
+    this.ask({ type: 'look' })
+    this.onChange(this)
   }
 
   get nextIsMine() {

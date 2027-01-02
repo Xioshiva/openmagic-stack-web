@@ -309,7 +309,15 @@ aside > * { flex: none; }
 .end li.lost { color: var(--soft); }
 .end li strong { color: var(--seat); overflow: hidden; text-overflow: ellipsis; }
 .end li span:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
-.end .buttons { flex: none; padding-bottom: 14px; }
+.end .buttons { flex: none; }
+.end > :last-child { margin-bottom: 14px; }
+/* The cards that nobody played. */
+.end:has(.after) { width: min(640px, 100%); max-height: calc(100dvh - 48px); }
+.end:has(.after) > ul { flex: none; }
+.end > .after { overflow: auto; }
+.end > .after:empty { display: none; }
+.after h3 { margin: 0; font-size: .87rem; color: var(--soft); }
+.end .after .cards { --card-h: 132px; padding: 6px 0 12px; overflow: visible; gap: 6px; }
 /* Between two games of a match: the main deck on the left, the sideboard on the right */
 .window.side { width: min(880px, 100%); max-height: calc(100dvh - 48px); }
 .side > p { margin: 10px 16px 0; }
@@ -632,6 +640,10 @@ dialog .buttons { margin-top: 16px; }
   /* Next to the question, because its buttons belong to the cards in the window. */
   .windows { inset: 6px calc(var(--ask-w) + 6px) auto 44px; }
   .window { max-height: calc(100dvh - 12px); }
+  .end { overflow: auto; }
+  .end > .after { flex: none; overflow: visible; }
+  .end > .draws { position: sticky; top: 0; z-index: 1; margin-top: 4px; padding-block: 8px 4px; background: var(--panel); }
+  .end .after .cards { --card-h: 110px; }
   .windows:has(.order, .side) { right: 6px; }
   .window.order { --card-h: min(30dvh, 130px); width: 100%; max-width: 760px; max-height: calc(100dvh - 12px); display: grid; grid-template: auto minmax(0, 1fr) auto / 1fr 1fr; }
   .order > :is(header, footer), .order > header + .zone:nth-last-child(2) { grid-column: 1 / -1; }

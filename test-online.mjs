@@ -77,7 +77,7 @@ class StandInSocket {
     }
     switch (type) {
       case 'hello':
-        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false })
+        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'payment'] })
         return done()
       case 'create': case 'join':
         this.seat = room.seats.length
@@ -110,7 +110,10 @@ class StandInSocket {
         return goOn()
       case 'choose': return act({ type, revision: m.revision, option: m.option })
       case 'take_back': return act({ type, revision: m.revision })
-      case 'concede': case 'concede_match': return act({ type })
+      case 'concede': case 'concede_match': case 'next_card': case 'show_hand': return act({ type })
+      case 'payment':
+        this.say({ ...JSON.parse(room.game.handle(this.seat, JSON.stringify({ type, revision: m.revision, option: m.option }))), id })
+        return done()
       case 'sideboard': return act({ type, main: m.main, sideboard: m.sideboard })
       case 'cards': {
         const names = JSON.parse(engine.cardNames())
@@ -221,7 +224,7 @@ async function start(players, list = lists.fight) {
 
 /** Plays a whole game, by what comes up. `each` is called before every decision. */
 async function play(players, each = () => {}) {
-  const did = { attacks: 0, blocks: 0, skips: 0, back: 0, choices: 0 }
+  const did = { attacks: 0, blocks: 0, skips: 0, back: 0, paid: 0, choices: 0 }
   const person = async p => {
     for (let step = 0; await p.turn(); step++) {
       const { table } = p
@@ -261,7 +264,10 @@ async function play(players, each = () => {}) {
         const option = options.find(o => o.choice.play_land) ?? options[(step * 7) % options.length]
         // Not every server knows this question, and that is no problem for the page.
         const payment = await table.payment(option)
-        assert(payment === null || option.choice.cast && Array.isArray(payment.objects))
+        assert(payment === null || (option.choice.cast ?? option.choice.activate) && Array.isArray(payment.objects))
+        if (payment) did.paid++
+        // Meanwhile the same question can have come again.
+        if (table.state !== before) continue
         assert.equal(table.error, null)
         const answer = table.choose(option)
         // A double click counts once.
@@ -468,7 +474,11 @@ const story = async p => {
   assert(told.slice(1).every(([at], i) => at - told[i][0] < 500))
 }
 
-assert.deepEqual([...cardsIn({ hand: [{ card: 3, id: 9 }], stack: [{ card: null }], x: { secret: 268435459 } })], [3, 268435459])
+{
+  const view = { hand: [{ card: 3, id: 9 }], stack: [{ card: null }], x: { secret: 268435459 } }
+  assert.deepEqual([...cardsIn({ view })], [3, 268435459])
+  assert.deepEqual([...cardsIn({ view, after: [{ hand: [3, 4], next: [5], left: 2 }, { left: 1 }] })], [3, 4, 5, 268435459])
+}
 
 const server = program && spawn(program, ['--listen', address, '--no-data', '--requests', '5000'], { stdio: 'ignore' })
 try {
@@ -480,7 +490,7 @@ try {
   const [ann, ben] = players
   await ann.online.create('Ann', { format: 'open', seats: 2, pace_ms: 0 })
   await ben.online.join(ann.online.seat.room, 'Ben')
-  const total = { attacks: 0, blocks: 0, skips: 0, back: 0, choices: 0 }
+  const total = { attacks: 0, blocks: 0, skips: 0, back: 0, paid: 0, choices: 0 }
   for (const [stops, autoPay] of [['useful', true], ['possible', true], ['always', false]]) {
     for (const p of players) Object.assign(p.settings, { stops, autoPay })
     await start(players)
@@ -510,7 +520,7 @@ try {
     assert.equal(ann.draws, draws)
   }
   // A server shuffles anew each time, and in some games there is no good moment to block.
-  for (const key in total) assert(total[key] > ({ blocks: program ? -1 : 0 }[key] ?? 2), `${key}: ${total[key]}`)
+  for (const key in total) assert(total[key] > ({ blocks: program ? -1 : 0, paid: ann.online.can('payment') ? 9 : -1 }[key] ?? 2), `${key}: ${total[key]}`)
 
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
   await scry(players)
@@ -563,6 +573,21 @@ try {
   await until('the end', () => ben.table.state.view.result)
   // Ben won, Ann is the first player.
   assert.equal(ben.table.state.view.result.won, 1)
+  // Then Ann turns up two cards, which Ben sees only once she shows her hand. Older servers don't know this.
+  if (ann.online.can('after')) {
+    await ann.table.nextCard(0)
+    await ann.table.nextCard(0)
+    await until('two cards', () => ann.table.after[0].next.length === 2)
+    const { hand_size: size } = ben.table.state.view.players[0]
+    assert.deepEqual([ben.table.after[0].next, ben.table.after[0].hand, ben.table.after[0].mine], [[], null, false])
+    await ann.table.showHand(0)
+    await until('the hand', () => ben.table.after[0].shown)
+    assert.deepEqual([ben.table.after[0].next, ben.table.after[0].hand.length], [ann.table.after[0].next, size])
+    for (const n of [...ben.table.after[0].hand, ...ben.table.after[0].next]) assert(definitionOf(n, c => ben.known.get(c)).name)
+    assert(ben.table.log.at(-1) === 'Ann shows their hand')
+    // Only Ann decides about hers.
+    await ben.table.showHand(0)
+  } else assert.equal(ann.table.after, null)
   for (const p of players) { p.table.close(); p.online.close() }
   console.log(`ok: ${total.choices} choices on ${program ? 'the server' : 'the stand-in'}`)
 } finally {

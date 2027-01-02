@@ -63,6 +63,7 @@ const isCards = v => v === undefined || isList(v, c => Array.isArray(c) && isTex
 const isDeck = v => isObject(v) && isCards(v.main) && isCards(v.sideboard)
 const isNext = v => isObject(v) && isList(v.ready, r => typeof r === 'boolean') && isNumber(v.chooser) && isDeck(v.deck) && isDeck(v.original)
   && isList(v.free_cards, isText)
+const isAfter = v => isObject(v) && isNumber(v.left) && [v.hand, v.next].every(c => c === undefined || isList(c, isNumber))
 const isMatch = v => isObject(v) && isNumber(v.best_of) && isNumber(v.game) && isList(v.wins, isNumber) && Array.isArray(v.results)
   && (v.next === null || isNext(v.next))
 
@@ -76,15 +77,19 @@ const shapes = {
     && isList(m.events, isObject) && m.events.length <= m.seen && isObject(m.view) && isList(m.view.players, isObject)
     && (m.decision === null || isObject(m.decision) && isList(m.decision.options, o => isObject(o) && isText(o.text)))
     && (!m.match || isMatch(m.match))
+    && (m.after === undefined || isList(m.after, isAfter))
     && (!m.clock || isObject(m.clock) && isList(m.clock.reserve_ms, isNumber) && isNumber(m.clock.free_ms)),
   done: m => isNumber(m.id) && (m.notes === undefined || isList(m.notes, isText)),
   error: m => isText(m.code) && isText(m.message),
   said: m => isNumber(m.seat) && isText(m.name) && isText(m.text),
+  emoted: m => isNumber(m.seat) && isText(m.emote),
   voice: m => isNumber(m.seat) && Number.isFinite(m.level),
   signal: m => isNumber(m.from),
   cards: m => isObject(m.cards),
   record: m => isObject(m.record),
   voice_key: m => isText(m.key),
+  payment: m => isNumber(m.id) && (m.payment === null || isObject(m.payment) && isList(m.payment.objects, isNumber)),
+  fight_foreseen: m => isNumber(m.id) && [m.gone, m.may_go, m.at_risk].every(ids => isList(ids, isNumber)) && isList(m.players, isObject),
   bye: m => isText(m.code) && isText(m.message),
 }
 
@@ -154,7 +159,7 @@ export class Online {
    *
    * status: this.status changed.
    * seated: we have a seat. The latest chat of the room follows as `said`, again each time that we come back.
-   * room, said, voice, signal: as the server sent them. `voice` can also be about our own seat.
+   * room, said, emoted, voice, signal: as the server sent them. `emoted` and `voice` can also be about our own seat.
    * update: as the server sent it, but `events` holds only what we did not have yet. `missed` says how
    * many events the server left out before them, and `undone` how many we had that never
    * happened, because the server lost them in a crash. In a match of several games, `match.game` tells
@@ -248,6 +253,26 @@ export class Online {
   /** How loud this player speaks, from 0 to 1. Gets lost without a connection, which does not matter. */
   voice(level) {
     this.send({ type: 'voice', level })
+  }
+
+  /** Whether the server understands something that older ones do not, see `can` in PROTOCOL.md. */
+  can(what) {
+    return Array.isArray(this.welcome?.can) && this.welcome.can.includes(what)
+  }
+
+  /** Shows a feeling to everybody, such as "nice". Rejects with `too_fast` if there were too many. */
+  emote(emote) {
+    return this.request('emote', { emote })
+  }
+
+  /** After a game: turns up the card that we would have drawn next, or this bot. It is in `after` of the next update. */
+  nextCard(seat) {
+    return this.request('next_card', { seat })
+  }
+
+  /** After a game: shows our hand to everybody, or that of this bot. */
+  showHand(seat) {
+    return this.request('show_hand', { seat })
   }
 
   /** For a program without a seat that tells who speaks. It then sends {type: 'voice', seat, level}. `key` is from `voiceKey`. */
@@ -445,6 +470,11 @@ export class Online {
       // What was asked for comes before its "done", and the server answers in order.
       case 'cards': case 'record': case 'voice_key': {
         const request = [...this.pending.values()].find(r => r.type === type && !r.answer)
+        if (request) request.answer = m
+        return
+      }
+      case 'payment': case 'fight_foreseen': {
+        const request = this.pending.get(m.id)
         if (request) request.answer = m
         return
       }
