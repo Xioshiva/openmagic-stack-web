@@ -210,6 +210,18 @@ export class OnlineTable extends AnyTable {
     if (!this.goOnQuietly()) this.changed()
   }
 
+  /** See Table in game.js. A server that does not know this question is not asked again. */
+  async payment(option) {
+    const { revision, game } = this.state
+    if (this.noPayments) return null
+    try {
+      return (await this.online.request('payment', { revision, game, ...(option && { option: option.index }) }))?.payment ?? null
+    } catch (e) {
+      this.noPayments = e.code === 'bad_request'
+      return null
+    }
+  }
+
   async takeBack() {
     if (this.myTurnToChoose) await this.answer('take_back')
   }

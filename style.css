@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   --table: #232529; --panel: #2d3036; --line: #4a4e57; --text: #eceef1; --soft: #aeb3bd;
-  --act: #ffcf40; --attack: #ff5b4a; --block: #5ab0f5;
+  --act: #ffcf40; --attack: #ff5b4a; --block: #5ab0f5; --pay: #6fe3a5;
   font: 15px/1.4 system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
@@ -228,6 +228,7 @@ div.pile-zone b { text-align: center; }
 .card.attacking { box-shadow: 0 0 0 3px var(--attack); translate: 0 -9px; }
 .card.attacking.down { translate: 0 9px; }
 .card.blocking { box-shadow: 0 0 0 3px var(--block); }
+.card.pays { box-shadow: 0 0 0 2px #17181b, 0 0 0 5px var(--pay); translate: 0 -6px; }
 .card.aim, .avatar.aim { cursor: pointer; box-shadow: 0 0 0 2px #17181b, 0 0 0 4px var(--act); }
 .card.pointed, .avatar.pointed { box-shadow: 0 0 0 2px #17181b, 0 0 0 7px var(--act); }
 .symbol { display: inline-block; min-width: 1.35em; padding: 0 .2em; border-radius: 1em; text-align: center; font-size: .88em; line-height: 1.35; font-weight: 700; color: #1c1c1a; border: 1px solid #0004; }

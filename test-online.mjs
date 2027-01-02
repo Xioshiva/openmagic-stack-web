@@ -259,6 +259,10 @@ async function play(players, each = () => {}) {
         did.skips++
       } else {
         const option = options.find(o => o.choice.play_land) ?? options[(step * 7) % options.length]
+        // Not every server knows this question, and that is no problem for the page.
+        const payment = await table.payment(option)
+        assert(payment === null || option.choice.cast && Array.isArray(payment.objects))
+        assert.equal(table.error, null)
         const answer = table.choose(option)
         // A double click counts once.
         assert(!table.myTurnToChoose)

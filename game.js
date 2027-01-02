@@ -796,6 +796,15 @@ export class Table extends AnyTable {
     return this.hear(answer.events, answer.seat, answer.names)
   }
 
+  /**
+   * What the engine would use to pay for this option, or without one, for what the player is casting, in a promise:
+   * {objects, cost, life}, or null. See "What will be tapped" in engine/docs/SESSION.md.
+   */
+  async payment(option) {
+    const request = { type: 'payment', revision: this.state.revision, ...(option && { option: option.index }) }
+    return JSON.parse(this.game.handle(0, JSON.stringify(request))).payment ?? null
+  }
+
   get nextIsMine() {
     // Whoever watches says when they have seen enough of the last game.
     return this.watching ? Boolean(this.between) && !this.onward : super.nextIsMine

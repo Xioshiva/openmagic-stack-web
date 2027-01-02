@@ -477,6 +477,31 @@ await withCards(packs.real, async () => {
   assert(land().tapped && table.state.view.step === step && table.state.can_take_back)
   await table.takeBack()
   assert(!land().tapped && table.state.view.step === step && option('tap_for_mana'))
+  // Nothing has to be paid for, and nobody casts anything.
+  assert.equal(await table.payment(option('pass')), null)
+  assert.equal(await table.payment(), null)
+}
+
+// What the engine says that it would tap is what it taps.
+{
+  const seats = [{ name: 'Ann', deck: { main: [['Mountain', 20], ['Shock', 20]] } }, { name: 'Bot', deck: { main: [['Forest', 40]] }, bot: 'rules' }]
+  const table = new Table(engine, { format: 'open', seed: 5, first_player: 0, seats }, { ...defaults, delay: 0 }, () => {})
+  await table.run()
+  for (let i = 0; i < 100; i++) {
+    const { options } = table.state.decision
+    const cast = options.find(o => o.choice.cast)
+    if (cast) {
+      const { objects, cost, life } = await table.payment(cast)
+      assert.deepEqual([objects.length, cost, life], [1, '{R}', 0])
+      await table.choose(cast)
+      assert.deepEqual((await table.payment()).objects, objects)
+      while (kindOf(table.state.decision)[0] !== 'priority') await table.choose(table.state.decision.options[0])
+      assert(table.state.view.battlefield.find(c => c.id === objects[0]).tapped)
+      break
+    }
+    assert(i < 99, 'nothing to cast')
+    await table.choose(options.find(o => o.choice.play_land || o.choice === 'keep') ?? options[0])
+  }
 }
 
 // What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.

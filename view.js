@@ -192,6 +192,9 @@ export class View {
     this.sizes = new Map()
     this.mouse = false
     this.dragged = false
+    /** The option that the player points at, and what the engine said would pay for each, see `markPayment`. */
+    this.considered = null
+    this.payments = new WeakMap()
     this.redrawArrows = () => this.drawArrows()
     this.onResize = () => {
       if (!this.table) return
@@ -357,6 +360,40 @@ export class View {
     return this.state.view.casting.find(c => c.object === object && c.way === way)
   }
 
+  /** The usual way to cast a card, out of its options. */
+  castOf(options) {
+    const ways = options?.filter(o => this.way(o)) ?? []
+    return ways.find(o => !this.unusual(o)) ?? ways[0] ?? null
+  }
+
+  /** The option that the player points at or holds, or null. What pays for it is marked. */
+  consider(option) {
+    if (option === this.considered) return
+    this.considered = option
+    this.markPayment()
+  }
+
+  /** What the page listens to on a card, so that it shows what would pay for it. */
+  payable(options) {
+    const option = this.castOf(options)
+    if (!option) return {}
+    const leave = () => { if (!this.dragged && !this.menu && !document.querySelector('dialog[open]')) this.consider(null) }
+    return { onpointerenter: () => { if (!this.menu) this.consider(option) }, onpointerleave: leave, onblur: leave }
+  }
+
+  /** Marks what the engine taps for the option that the player considers, or for what they are casting. */
+  async markPayment() {
+    const { table, state, considered } = this
+    const now = this.marking = {}
+    const wanted = table.settings.autoPay && table.myTurnToChoose && (considered || state.view.announcing)
+    // The page is often drawn several times for one question.
+    const about = considered ?? state
+    if (wanted && !this.payments.has(about)) this.payments.set(about, table.payment(considered))
+    const used = new Set(wanted ? (await this.payments.get(about))?.objects : [])
+    if (now !== this.marking) return
+    for (const el of this.root.querySelectorAll('.field .card')) el.classList.toggle('pays', used.has(Number(el.dataset.id)))
+  }
+
   /** Whether an option uses only a part of a card or has a special price, so nobody should pick it by accident. */
   unusual(option) {
     const way = this.way(option)
@@ -378,8 +415,13 @@ export class View {
   /** Uses a card, which also closes the pile that the player was looking through. */
   async use(option) {
     const question = this.commanderAsk(option)
-    // The game can go on behind the question, for example without a connection.
-    if (question && !(await ask(...question, [['Cast', true]], true) && this.state.decision?.options.includes(option))) return
+    if (question) {
+      this.consider(option)
+      const yes = await ask(...question, [['Cast', true]], true)
+      this.consider(null)
+      // The game can go on behind the question, for example without a connection.
+      if (!yes || !this.state.decision?.options.includes(option)) return
+    }
     this.open = null
     if (this.table.fightAsked) this.table.toggleFight(option)
     else this.table.choose(option)
@@ -398,7 +440,7 @@ export class View {
       options.map(o => {
         const point = on => () => aims?.get(o)?.classList.toggle('pointed', on)
         return h('button', {
-          role: 'menuitem', onclick: () => use(o), onmouseenter: e => e.target.focus(), onfocus: point(true), onblur: point(false),
+          role: 'menuitem', onclick: () => use(o), onmouseenter: e => e.target.focus(), onfocus: () => { point(true)(); this.consider(['cast', 'cast_as', 'activate', 'special'].includes(choiceOf(o)[0]) ? o : null) }, onblur: point(false),
         }, symbols(o === planned ? `Take back: ${this.label(o)}` : this.label(o)))
       }))
     document.body.append(this.menu)
@@ -431,6 +473,7 @@ export class View {
   }
 
   closeMenu() {
+    if (this.menu) this.consider(null)
     this.menu?.remove()
     this.menu = null
     this.aiming?.abort()
@@ -758,6 +801,8 @@ export class View {
     if (focus) this.root.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true })
     if (key) this.root.querySelector(`[data-key="${key}"]`)?.focus({ preventScroll: true })
     this.showPreview(this.previewId)
+    if (!this.state.decision?.options.includes(this.considered)) this.considered = null
+    this.markPayment()
     // More than three opponents may not fit next to each other. Whoever's turn it is comes into view then.
     row.scrollLeft = across
     const active = this.turn !== view.turn && row.querySelector('.active')
@@ -995,7 +1040,7 @@ export class View {
     const single = closed || (label === 'Command' && count === 1)
     const el = h(`button.pile-zone${cards.some(c => this.canUse(c.id)) ? '.can-act' : ''}`, {
       title: closed ? 'Use the top card' : `Look at ${label.toLowerCase()}`, disabled: !count, 'data-id': single ? top.id : '',
-      onmouseenter,
+      onmouseenter, ...(single && this.payable(this.byObject.get(top.id))),
       onclick: () => {
         if (single && clickable) return this.pick(this.byObject.get(top.id), el)
         this.open = { seat, label }
@@ -1078,9 +1123,14 @@ export class View {
         this.showPreview(card.id)
         if (options) this.pick(options, el, true)
       },
+      ...this.payable(options),
       onpointerdown: e => { this.dragged = false; if (card.zone === 'hand' && options) this.drag(e, el, options) },
       onmouseenter: e => this.lookAt(e, card.id),
-      onfocus: () => this.showPreview(card.id),
+      onfocus: () => {
+        this.showPreview(card.id)
+        // With a mouse, a card has the focus long after the player has left it.
+        if (!this.mouse) this.consider(this.castOf(options))
+      },
     },
     picture ? [h('span.under', {}, card.now.name), this.image(picture)] : [
       h('span.title', {}, h('span', {}, this.shownName(card)), h('span.cost', {}, symbols(card.mana_cost))),
@@ -1118,6 +1168,7 @@ export class View {
       if (!this.dragged) return
       el.classList.remove('dragging')
       el.style.translate = ''
+      this.consider(null)
       // The click event of this drag comes right after this.
       setTimeout(() => { this.dragged = false })
       if (e.type === 'pointerup' && el.isConnected && e.clientY < el.closest('.hand').getBoundingClientRect().top) this.pick(options, el)
