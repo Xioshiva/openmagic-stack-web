@@ -2,7 +2,7 @@
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
-import { choiceOf, fighters, kindOf, objectOf, placeOf, shift, steps } from './game.js'
+import { choiceOf, fighters, kindOf, objectOf, onwards, placeOf, shift, steps } from './game.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
 import { Sideboarding, sideWindow } from './sideboard.js'
@@ -424,8 +424,8 @@ export class View {
     if (choice === 'pass') {
       const top = view.stack.at(-1)
       if (top) return `Let ${top.name} resolve`
-      if (view.active !== view.viewer) return 'Continue'
-      return { precombat_main: 'Go to combat', postcombat_main: 'End turn' }[view.step] ?? 'Continue'
+      const mine = { precombat_main: 'Go to combat', postcombat_main: 'End turn' }
+      return onwards(view) ?? (view.active === view.viewer ? mine[view.step] : undefined) ?? 'Continue'
     }
     if (choice === 'done') {
       if (kind === 'choose_copy') return 'Copy nothing'
@@ -1423,7 +1423,7 @@ export class View {
     const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', nobody]
     return [
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
-      table.attacks.length > 1 ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Pick the others' : 'Pick all') : null,
+      table.attacks.length ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Attack with the others' : 'Attack with all') : null,
     ]
   }
 

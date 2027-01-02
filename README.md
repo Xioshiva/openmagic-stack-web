@@ -36,7 +36,7 @@ The engine enforces the rules, so you never move cards or count life yourself.
   always shows the menu.
 - The bar on the left shows the step of the turn. Click a later step to go on to it,
   or the arrow to go on to the next turn.
-- To attack, click the creatures that should attack, then the button. **Pick all** takes everybody.
+- To attack, click the creatures that should attack, then the button. **Attack with all** picks everybody.
   If there is more than one player or planeswalker to attack, click whom, or choose in the menu. Blocks work
   the same way: first your creature, then the attacker. Until you press the button nothing has happened,
   and a second click takes a creature back.
@@ -66,9 +66,11 @@ The engine enforces the rules, so you never move cards or count life yourself.
   the cards do the same, and so do the arrow keys.
 - Point at a card to read it. Space presses the main button.
 - The rules give you a chance to act at every step. Under Options, **Ask me** sets how often the
-  page stops for that. "At useful moments" stops in your main phases, in combat, at
-  the end of the opponent's turn, and when the opponent uses something you can
-  answer. Choose "at every step" to test the timing rules.
+  page stops for that. "At useful moments" stops when you can use something: in your main
+  phases, at the end of the opponent's turn, when the opponent uses something you can
+  answer, and at every step of a fight, also before anybody attacks and before blocks. The button
+  says what comes next. If nobody attacks, it only stops at the beginning of combat.
+  Choose "at every step" to test the timing rules.
 - **Stops** are steps where the game always waits for you. Click the marks next to a step on
   the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping,
   and when you act, attack or block there, the skipping ends.
