@@ -60,8 +60,8 @@ async function fetchFile(name) {
 
 export default {
   name: 'Real Magic cards, with pictures',
-  /** One card per line. */
-  load: async () => (await Promise.all([read('tokens.jsonl'), read('cards.jsonl')])).join('\n'),
+  /** One card per line, in the same order as the engine's `magic_cards`. Stickers and dungeons belong to cards that use them. */
+  load: async () => (await Promise.all([read('tokens.jsonl'), read('cards.jsonl'), read('stickers.jsonl'), read('dungeons.jsonl')])).join('\n'),
   formats: () => Promise.all([read('formats.json'), read('pools.txt')]),
   decks: () => read('decks.txt'),
   easy,

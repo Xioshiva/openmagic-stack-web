@@ -14,7 +14,9 @@ const fs = require('node:fs')
 const { gzipSync } = require('node:zlib')
 const safe = js => js.replace(/<\/(script)/gi, '<\\/$1')
 const pack = file => `unpack("${gzipSync(fs.readFileSync(file), { level: 9 }).toString('base64')}")`
-const cards = ['tokens.jsonl', 'cards.jsonl', 'formats.json', 'pools.txt', 'decks.txt']
+const read = [...fs.readFileSync('packs/real.js', 'utf8').matchAll(/read\('([^']+)'\)/g)].map(([, file]) => file)
+if (!read.includes('cards.jsonl')) throw new Error('packs/real.js reads no cards')
+const cards = read
   .map(file => `${JSON.stringify(file)}: ${pack(`engine/crates/cards/data/magic/${file}`)}.text()`)
 const page = fs.readFileSync('index.html', 'utf8')
   .replace('<link rel="stylesheet" href="style.css">', () => `<style>\n${fs.readFileSync('style.css', 'utf8')}</style>`)
