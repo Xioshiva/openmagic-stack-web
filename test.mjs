@@ -527,7 +527,8 @@ await withCards(packs.real, async () => {
 assert.deepEqual(modesIn('{1}, sacrifice this: choose 1: 2 damage to target creature; or draw 1, then discard 1.', 2), ['2 damage to target creature', 'Draw 1, then discard 1'])
 assert.deepEqual(modesIn('An opponent chooses 1: draw 3; or gain 4 life. This can\'t be copied.', 2), ['Draw 3', 'Gain 4 life'])
 assert.deepEqual(modesIn('Choose 1 to 2: (+ {3}) draw 1; or draw 2', 2), ['(+ {3}) draw 1', 'Draw 2'])
-for (const [text, count] of [['Draw 2.', 2], ['Choose 1: draw 1; or draw 2; or draw 3.', 2], ['', 2], [undefined, 0]]) assert.deepEqual(modesIn(text, count), [])
+assert.deepEqual(modesIn('Choose 1: draw 1; or draw 2; or draw 3.'), ['Draw 1', 'Draw 2', 'Draw 3'])
+for (const [text, count] of [['Draw 2.', undefined], ['Draw 2.', 2], ['Choose 1: draw 1; or draw 2; or draw 3.', 2], ['', 2], [undefined, 0]]) assert.deepEqual(modesIn(text, count), [])
 
 // What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.
 {
