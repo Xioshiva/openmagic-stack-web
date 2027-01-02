@@ -112,7 +112,7 @@ async function startScreen() {
   const deckFields = fields.map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.finder, d.led, d.told))
   const opponents = h('select', { name: 'opponents' })
   const inWords = h('p.small', { role: 'status' })
-  const length = h('label', {}, 'Match ', pick('best_of', [['1', 'one game'], ['3', 'best of three'], ['5', 'best of five']], '1',
+  const length = h('label', {}, 'Match ', pick('best_of', [['1', 'one game'], ['3', 'best of three']], '1',
     { title: 'Of several games, whoever wins most of them wins the match. Between them, you can exchange cards with your sideboard' }))
   /** Matches are for two players, and formats with commanders have no sideboards. */
   const showLength = () => { length.hidden = chosen.commander || opponents.value !== '1' }
