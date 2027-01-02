@@ -7,6 +7,7 @@ import { officialSymbols } from './mana.js'
 import { OnlineTable, ropeOf, sentence } from './online-table.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens, hold } from './pictures.js'
+import { dropSeat, keepSeat } from './seats.js'
 import { saved } from './storage.js'
 import { ask, h, pictureKey, View } from './view.js'
 import { listen, whyNot } from './voice.js'
@@ -20,7 +21,7 @@ export class OnlinePage {
   /**
    * online: a connection that has a seat, or that comes back to one.
    * settings, onSettings: as for the view. saveRecord(view, record) gives the player a file.
-   * onEnd(why): called when the seat is gone, with a text for the player or ''.
+   * onEnd(why): called when the player is out of the room, with a text for them or ''.
    * cards: what the page knows about decks for the server, see RoomCards in main.js.
    */
   constructor(root, online, { settings, onSettings, saveRecord, onEnd, cards }) {
@@ -47,6 +48,7 @@ export class OnlinePage {
 
   show(room) {
     officialSymbols(Boolean(this.cards.packs[0].pictures))
+    this.remember(room)
     this.levels.length = room.seats.length
     if (room.phase === 'playing' && this.game?.number !== room.game) {
       this.game?.close()
@@ -68,6 +70,16 @@ export class OnlinePage {
     this.levels.forEach((level, seat) => this.speaks(seat, level))
   }
 
+  /** Keeps the way back, and says when the player has become the host. */
+  remember({ room, seats, you, host, phase }) {
+    const here = s => s.kind === 'player' && !s.left
+    const others = seats.filter((s, i) => i !== you && here(s)).map(s => s.name)
+    this.seat = this.online.seat ?? this.seat
+    if (this.seat) keepSeat({ ...this.seat, room, name: seats[you].name, others, playing: phase === 'playing' })
+    if (this.hosts === false && host === you) this.chat.note(`You are the host now.${phase === 'playing' ? '' : ' You choose the rules and start the game.'}`)
+    this.hosts = host === you
+  }
+
   /** From the end of a game back to the room. */
   toLobby() {
     this.game.close()
@@ -87,21 +99,25 @@ export class OnlinePage {
   tick() {
     this.game?.showClock()
     const { state, until } = this.online.status
-    if (state === 'waiting') this.banner.firstChild.textContent = `The connection is lost. Trying again in ${Math.max(0, Math.ceil((until - Date.now()) / 1000))} s. `
+    if (state === 'waiting') this.banner.firstChild.textContent = `${this.online.room ? 'The connection is lost' : 'The server cannot be reached'}. Trying again in ${Math.max(0, Math.ceil((until - Date.now()) / 1000))} s. `
   }
 
   showStatus({ state, why }) {
     const again = label => h('button', { type: 'button', onclick: () => this.online.comeBack().catch(() => {}) }, label)
-    const out = () => h('button.quiet', { type: 'button', onclick: () => this.end('') }, 'Leave')
+    // The seat stays there, for later or for the other window.
+    const out = () => h('button.quiet', { type: 'button', onclick: () => this.end('', true) }, 'Back to the start')
+    // Coming back can fail before there is a room.
+    this.seat = this.online.seat ?? this.seat
     this.banner.hidden = state === 'open'
     if (state === 'connecting') this.banner.replaceChildren('Connecting…')
     if (state === 'waiting') {
-      this.banner.replaceChildren('', again('Try now'))
+      // In the room, there are other ways out.
+      this.banner.replaceChildren('', again('Try now'), ...(this.online.room ? [] : [out()]))
       this.tick()
     }
     if (state !== 'closed') return
     // The goodbye or the error says that the seat is gone.
-    if (!this.online.seat) return this.end(why?.code === 'left' ? '' : `${sentence(why)}.`)
+    if (!this.online.seat) return this.end(why?.code === 'left' ? '' : ['token', 'no_room'].includes(why?.code) ? 'This game is over, or your seat was freed.' : `${sentence(why)}.`)
     if (why?.code === 'taken_over') return this.banner.replaceChildren('You play at this seat in another window now. ', again('Play here instead'), out())
     this.banner.replaceChildren(`${why ? sentence(why) : 'There is no connection'}. `, again('Try again'), out())
   }
@@ -127,9 +143,11 @@ export class OnlinePage {
     this.end('')
   }
 
-  end(why) {
+  /** keep: whether the seat is still the player's. */
+  end(why, keep = false) {
     if (this.ended) return
     this.ended = true
+    if (this.seat && !keep) dropSeat(this.seat)
     clearInterval(this.clock)
     for (const end of this.ends) end()
     this.looks.closed = true

@@ -79,9 +79,9 @@ export class OnlineTable extends AnyTable {
       online.on('seated', () => this.sendSettings()),
       online.on('status', () => this.changed()),
       online.on('room', () => {
-        const bot = this.me?.stand_in ?? null
-        if (this.bot === bot) return
-        this.bot = bot
+        const [bot, away] = [this.me?.stand_in ?? null, this.away]
+        if (this.bot === bot && this.wasAway === away) return
+        Object.assign(this, { bot, wasAway: away })
         this.changed()
       }),
     ]
@@ -92,6 +92,12 @@ export class OnlineTable extends AnyTable {
   get me() {
     const { room } = this.online
     return room.seats[room.you]
+  }
+
+  /** The name of whoever decides, if they are not connected and no bot does it for them. */
+  get away() {
+    const who = this.online.room.seats[this.state?.view.waiting_for]
+    return who?.kind === 'player' && who.connected === false && !who.stand_in ? who.name : null
   }
 
   /** See Table in game.js. */
@@ -115,7 +121,9 @@ export class OnlineTable extends AnyTable {
   get note() {
     if (!this.online.connected) return 'There is no connection to the server.'
     if (this.watching) return 'A bot decides for you.'
-    return this.late ? 'Waiting for the server…' : null
+    if (this.late) return 'Waiting for the server…'
+    const { away, online: { room } } = this
+    return away && `${away} is not connected.${room.host === room.you ? ' You can let a bot play for them.' : ''}`
   }
 
   changed() {

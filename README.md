@@ -138,9 +138,11 @@ The page as one file works as well: choose **Play with others** and type the add
   format and the time limit, puts bots into free seats, and starts the game.
 - Two players can play a best of three. After each game, both change their decks as in a game alone. With a time limit,
   they have three minutes for it. Whoever is away for so long plays on with the deck from before.
-- Everybody chooses a deck of this page or pastes their own list, and says that they are ready.
+- Whoever opens the link writes their name and joins. Everybody chooses a deck of this page or pastes their own list, and
+  says that they are ready. The host needs no button for that and starts the game.
 - If the connection is lost, the page comes back by itself, also after you load it again. Meanwhile,
-  the host can let a bot play for whoever is away.
+  the host can let a bot play for whoever is away. After you closed the tab, the same link or the start page leads back
+  to your seat, as long as you use the same browser.
 - **Emotes** shows the others one of eight faces for a moment, such as "Nice!" or "Good game". If somebody does too much
   of it, switch off what they show there.
 - With a time limit, a rope burns down at whoever decides in the last 20 seconds, and then a red one for their time in
@@ -175,6 +177,7 @@ the server hands out instead.
 | `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
 | `credits.js` | Whose work this is, below the start screens |
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
+| `seats.js` | Keeps the way back to rooms after the tab was closed |
 | `emotes.js` | The faces that players of an online game show each other |
 | `voice.js` | Measures how loud somebody speaks |
 | `decks.js` | Asks the engine about a pack: its formats, its ready-made decks, and lists that somebody pasted |

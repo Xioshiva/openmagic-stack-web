@@ -7,12 +7,13 @@ import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { waitFor } from './loading.js'
-import { connect, joinScreen } from './lobby.js'
+import { connect, invitation, joinScreen, waysBack } from './lobby.js'
 import { officialSymbols } from './mana.js'
 import { rememberedSeat } from './online.js'
 import { OnlinePage } from './online-page.js'
 import { packs } from './packs/index.js'
 import { loadPictures } from './pictures.js'
+import { keptSeats } from './seats.js'
 import { save, saved, tabStorage } from './storage.js'
 import { h, pictureKey, View } from './view.js'
 
@@ -150,7 +151,7 @@ async function startScreen() {
     h('p.small', {}, 'The same number and the same decks give the same game again, for example to show somebody a mistake.'))
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
-  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, keptGame(), firstGame(),
+  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, waysBack(keptSeats().filter(s => s.playing), backTo), keptGame(), firstGame(),
     h('div.rules', {}, h('div.fields', {}, cards, h('label', {}, 'Format ', format)), inWords),
     h('div.decks', {}, deckFields),
     h('div.fields', {},
@@ -464,13 +465,19 @@ function saveRecord(view, record, name) {
 
 /** problem: why the player is here again, or ''. */
 function togetherScreen(problem = '') {
-  root.replaceChildren(joinScreen({ modes: modes('together'), problem, onSeat: takeSeat }))
+  const onOther = () => {
+    forgetInvitation()
+    togetherScreen()
+  }
+  root.replaceChildren(joinScreen({ modes: modes('together'), problem, onSeat: takeSeat, onBack: backTo, onOther }))
 }
+
+/** The code of the room did its work. Without it in the address, the same link works again later. */
+const forgetInvitation = () => { if (location.hash) history.replaceState(history.state, '', '#') }
 
 /** online: a connection that has a seat, or that comes back to one. */
 function takeSeat(online) {
-  // The code of the room did its work, and the same link should work again later.
-  if (location.hash) history.replaceState(history.state, '', '#')
+  forgetInvitation()
   return new OnlinePage(root, online, {
     settings, onSettings: saveSettings, saveRecord, onEnd: togetherScreen, cards: new RoomCards(online),
   })
@@ -519,18 +526,19 @@ class RoomCards {
   }
 }
 
-/** The room in the address of this page, or null. */
-const invitation = () => new URLSearchParams(location.hash.slice(1)).get('room')
+/** Goes back to a seat that the player had. The page shows what happens, and tries again. */
+function backTo({ address, room, token }) {
+  const online = connect(address)
+  takeSeat(online)
+  online.resume({ address, room, token }).catch(() => {})
+}
 
 /** Goes back to the seat that this tab had before the page was loaded again. */
 function comeBack() {
   const seat = rememberedSeat(tabStorage)
   const invited = invitation()
-  if (!seat || invited && invited !== seat.room) return false
-  const online = connect(seat.address)
-  takeSeat(online)
-  // The page shows what happens, and tries again.
-  online.resume(seat).catch(() => {})
+  if (!seat || invited && invited.room.toUpperCase() !== seat.room) return false
+  backTo(seat)
   return true
 }
 

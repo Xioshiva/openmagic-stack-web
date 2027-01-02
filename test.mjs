@@ -14,6 +14,7 @@ import { addresses, symbolKey } from './mana.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
 import { isToken, tokenQuery } from './pictures.js'
+import { dropSeat, keepSeat, keptSeats } from './seats.js'
 import { Sideboarding } from './sideboard.js'
 import { soundOf } from './sounds.js'
 import { insteadOf, printedColor, View } from './view.js'
@@ -600,6 +601,34 @@ await withCards(packs.real, () => {
   const at = name => `https://svgs.scryfall.io/card-symbols/${name}.svg`
   const data = [['{W/U}', 'WU'], ['{R}', 'R'], ['{Z}', 'Z', true], ['{"}', 'R'], ['{G}', 'G") , url("x']].map(([symbol, name, funny = false]) => ({ symbol, svg_uri: at(name), funny }))
   assert.deepEqual(addresses({ data: [...data, { symbol: '{B}', svg_uri: 'https://example.org/B.svg', funny: false }] }), [['U/W', at('WU')], ['R', at('R')]])
+}
+
+// The ways back to rooms: the newest first, each seat once, and only as long as it can still be there.
+{
+  const stored = new Map([['settings', '{}']])
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    get length() { return stored.size }, key: i => [...stored.keys()][i] ?? null, getItem: key => stored.get(key) ?? null,
+    setItem: (key, text) => stored.set(key, text), removeItem: key => stored.delete(key),
+  } })
+  const seat = (token, more) => ({ address: 'ws://localhost:7777/play', room: 'KXP7QD', token, name: 'Ann', others: ['Ben'], playing: true, ...more })
+  const tokens = () => keptSeats().map(s => s.token)
+  /** As if they had been kept so many days earlier. */
+  const age = (token, days) => stored.set(`online-seat/${token}`, JSON.stringify({ ...JSON.parse(stored.get(`online-seat/${token}`)), at: Date.now() - days * 86400000 }))
+  assert.deepEqual(tokens(), [])
+  for (const s of [seat('a'), seat('b', { name: 'Cara', playing: false }), seat('a', { others: [] })]) keepSeat(s)
+  age('b', 0.5)
+  assert.deepEqual(keptSeats().map(({ token, name, others }) => [token, name, others]), [['a', 'Ann', []], ['b', 'Cara', ['Ben']]])
+  // Two days later, a game can still be on, but nobody waits in the room without one.
+  for (const token of ['a', 'b']) age(token, 2)
+  assert.deepEqual(tokens(), ['a'])
+  dropSeat(seat('a'))
+  // Something else in that place does no harm.
+  for (const text of ['{}', '[null]', 'x']) {
+    stored.set('online-seat/c', text)
+    assert.deepEqual(tokens(), [])
+  }
+  assert.deepEqual([...stored.keys()], ['settings'])
+  delete globalThis.localStorage
 }
 
 // The words of each mode, out of the text of a card or of one of its abilities.
