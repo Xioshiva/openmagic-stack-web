@@ -90,6 +90,18 @@ export async function findPictures(wanted, use) {
   }
 }
 
+/** How to ask for the pictures of a token, from the engine's definition. What is no creature has null for its size. */
+export const tokenQuery = ({ name, power, toughness, colors }) =>
+  `(!"${name}" c=${colors?.join('') || 'c'}${(power ?? null) === null ? '' : ` pow=${power} tou=${toughness}`})`
+
+/** A size such as "*" is 0 in the engine, and in Scryfall's search. */
+const size = text => (/^\*$|^X$/i.test(text) ? 0 : Number(text))
+
+/** Whether a card of Scryfall is this token. */
+export const isToken = ({ name, power, toughness, colors }, c) => c.name === name
+  && [...c.colors ?? []].sort().join() === [...colors ?? []].sort().join()
+  && ((power ?? null) === null ? (c.power ?? null) === null : size(c.power) === power && size(c.toughness) === toughness)
+
 /**
  * The same for tokens: a list of {key, card}, where `card` is the engine's definition.
  * Tokens share names, so this searches by size, colours and keywords.
@@ -99,17 +111,13 @@ export async function findTokens(tokens, use) {
   const give = t => use(t, new Map(cache[t.key] && [[t.key, cache[t.key]]]))
   tokens.filter(t => cache[t.key]).forEach(give)
   for (const part of split(tokens.filter(t => !cache[t.key]), 10)) {
-    const which = part.map(({ card: { name, power, toughness, colors = [] } }) =>
-      `(!"${name}" c=${colors.join('') || 'c'}${power === undefined ? '' : ` pow=${power} tou=${toughness}`})`)
-    const query = `include:extras layout:token (${which.join(' or ')})`
+    const query = `include:extras layout:token (${part.map(({ card }) => tokenQuery(card)).join(' or ')})`
     const { data = [] } = await ask(`/search?q=${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } }) ?? {}
     const fresh = {}
     for (const { key, card } of part) {
-      const { name, power, toughness, colors = [], keywords = [], abilities = [] } = card
-      const same = c => c.name === name && [...c.colors ?? []].sort().join() === [...colors].sort().join()
-        && (power === undefined || Number(c.power) === power && Number(c.toughness) === toughness)
+      const { keywords = [], abilities = [] } = card
       const difference = c => Math.abs(c.keywords.length - keywords.length) + (abilities.length ? 0 : (c.oracle_text ?? '').includes('.') ? 1 : 0)
-      const [best] = data.filter(same).sort((a, b) => difference(a) - difference(b))
+      const [best] = data.filter(c => isToken(card, c)).sort((a, b) => difference(a) - difference(b))
       const picture = best && pictureOf(best)
       if (picture) fresh[key] = cache[key] = picture
     }

@@ -12,8 +12,10 @@ import { few, gained, lost } from './gained.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
+import { isToken, tokenQuery } from './pictures.js'
 import { Sideboarding } from './sideboard.js'
 import { soundOf } from './sounds.js'
+import { printedColor } from './view.js'
 
 await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
 
@@ -522,6 +524,20 @@ await withCards(packs.real, async () => {
     await table.choose(options.find(o => o.choice.play_land || o.choice === 'keep') ?? options[0])
   }
 }
+
+// What the engine doesn't say about a card is null, such as the colors of most cards and the size of what is no creature.
+await withCards(packs.real, () => {
+  const card = name => JSON.parse(engine.card(name))
+  assert.deepEqual(['Shock', 'Opt', 'Forest', 'Sol Ring', 'Niv-Mizzet, Parun'].map(name => printedColor(card(name))), ['red', 'blue', 'green', 'grey', 'gold'])
+  assert.equal(tokenQuery(card('Treasure')), '(!"Treasure" c=c)')
+  const here = { name: 'Treasure', colors: [] }
+  assert.deepEqual([here, { ...here, name: 'Clue' }, { ...here, colors: ['R'] }].map(c => isToken(card('Treasure'), c)), [true, false, false])
+  const bear = { name: 'Bear', power: 2, toughness: 2, colors: ['G'] }
+  assert.equal(tokenQuery(bear), '(!"Bear" c=G pow=2 tou=2)')
+  const other = { name: 'Bear', power: '2', toughness: '2', colors: ['G'] }
+  assert.deepEqual([other, { ...other, power: '4' }, { ...other, power: '*' }].map(c => isToken(bear, c)), [true, false, false])
+  assert(isToken({ ...bear, power: 0, toughness: 0 }, { ...other, power: '*', toughness: '*' }))
+})
 
 // The words of each mode, out of the text of a card or of one of its abilities.
 assert.deepEqual(modesIn('{1}, sacrifice this: choose 1: 2 damage to target creature; or draw 1, then discard 1.', 2), ['2 damage to target creature', 'Draw 1, then discard 1'])
