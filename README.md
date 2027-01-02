@@ -139,6 +139,7 @@ against the bots, each with the deck that it drafted.
   games of a match, and between two matches, you can change your deck.
 - The browser keeps your draft after each card, and the decks with it, also one that is not ready yet. It can only go on
   with the version of the engine that it began with.
+- You can also draft [with others](#playing-with-others).
 
 ## Playing with others
 
@@ -154,6 +155,11 @@ The page as one file works as well: choose **Play with others** and type the add
 
 - Whoever makes the room is its host and gives its code, or the link, to the others. The host chooses the
   format and the time limit, puts bots into free seats, and starts the game.
+- Instead, the host can choose a set to **draft** under **Decks**: everybody opens three packs, takes cards and builds a deck
+  out of them, as in a draft alone. Bots take the free places around the table, up to eight in all. Everybody goes at
+  their own pace, and the page says for whom you wait. Then you play with these decks, as often as you like,
+  and can change yours between two games. **Draft again** lets everybody begin anew, and new people come in.
+  This needs a server that knows drafts.
 - Two players can play a best of three. After each game, both change their decks as in a game alone. With a time limit,
   they have three minutes for it. Whoever is away for so long plays on with the deck from before.
 - Whoever opens the link writes their name and joins. Everybody chooses a deck of this page or pastes their own list, and
@@ -204,6 +210,7 @@ the server hands out instead.
 | `deck-field.js` | Draws the choice of a deck, on the start page and in a room |
 | `draft.js` | A draft: packs, picks, the deck, and how the games with it went. Knows nothing about the page |
 | `draft-page.js` | Draws a draft |
+| `online-draft.js` | The same for a draft with others, where the server deals the packs |
 | `sideboard.js` | Which cards go in and out between two games of a match, and the window for it |
 | `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |
 | `storage.js` | What the browser remembers |

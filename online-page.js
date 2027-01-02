@@ -1,9 +1,11 @@
 // A room on a server from taking a seat to leaving it: the lobby, the game, and what
 // belongs to both, such as the chat. Names and chat come from strangers. h() never reads text as HTML.
 import { Emotes, picture } from './emotes.js'
+import { listOf } from './draft.js'
 import { BUILT_IN, definitionOf } from './game.js'
 import { copyButton, Lobby, refocus, signsOf } from './lobby.js'
 import { officialSymbols } from './mana.js'
+import { doing, OnlineDraftPage } from './online-draft.js'
 import { OnlineTable, ropeOf, sentence } from './online-table.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens, hold } from './pictures.js'
@@ -14,6 +16,8 @@ import { listen, whyNot } from './voice.js'
 
 /** The server lets a host help somebody who is here only after two minutes. */
 const LONG = 121_000
+/** And while decks are built, after ten. */
+const LONG_FOR_DECKS = 601_000
 const wait = ms => new Promise(done => setTimeout(done, ms))
 const time = ms => `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`
 
@@ -30,7 +34,7 @@ export class OnlinePage {
     /** How loud everybody speaks, by seat. */
     this.levels = []
     this.banner = h('div.banner', { role: 'status', hidden: true })
-    this.chat = new Chat(online, () => this.game?.showUnread())
+    this.chat = new Chat(online, () => (this.game ?? this.draft)?.showUnread())
     this.voice = new VoiceBox(online, level => this.speaks(online.room?.you, level))
     this.emotes = new Emotes(online, { find: seat => this.element.querySelector(`.avatar.p${seat}`), onSent: () => this.game?.toggle('emoting', false) })
     this.place = h('div.place', {}, h('p.notice', {}, 'One moment…'))
@@ -38,6 +42,10 @@ export class OnlinePage {
     root.replaceChildren(this.element)
     this.ends = [
       online.on('room', room => this.show(room)),
+      online.on('draft', () => {
+        this.draft?.news()
+        if (this.game) this.expectDraft()
+      }),
       online.on('status', status => this.showStatus(status)),
       online.on('voice', ({ seat, level }) => this.speaks(seat, level)),
       online.on('problem', e => this.chat.note(`${sentence(e)}.`)),
@@ -51,40 +59,70 @@ export class OnlinePage {
     this.remember(room)
     this.levels.length = room.seats.length
     if (room.phase === 'playing' && this.game?.number !== room.game) {
-      this.game?.close()
-      this.lobby = null
+      this.clear()
       this.game = new OnlineGame(this, room)
       // After the page was loaded again, this is still to do.
-      this.looks.expect(saved('online-deck')?.list ?? '')
-    } else if (!this.game && !this.lobby) {
+      if (room.options.draft) this.expectDraft()
+      else this.looks.expect(saved('online-deck')?.list ?? '')
+    } else if (room.phase === 'drafting') {
+      if (!this.draft) this.openDraft(room)
+    // Whoever still works on their deck can finish that.
+    } else if (this.draft && !(room.drafted && this.draft.changing)) this.clear()
+    if (!this.game && !this.draft && !this.lobby) {
       this.lobby = new Lobby(this.online, {
         chat: this.chat.element, voice: this.voice.element, cards: this.cards, onLeave: () => this.leave(),
-        onDeck: list => this.looks.expect(list),
+        onDeck: list => this.looks.expect(list), onDraft: () => this.changeDeck(),
       })
       this.place.replaceChildren(this.lobby.element)
     }
     this.voice.update(room)
     this.emotes.update(room)
     this.lobby?.update(room)
+    this.draft?.update(room)
     this.game?.update(room)
     this.levels.forEach((level, seat) => this.speaks(seat, level))
   }
 
   /** Keeps the way back, and says when the player has become the host. */
-  remember({ room, seats, you, host, phase }) {
+  remember({ room, seats, you, host, phase, drafted }) {
+    const drafting = phase === 'drafting'
     const here = s => s.kind === 'player' && !s.left
     const others = seats.filter((s, i) => i !== you && here(s)).map(s => s.name)
     this.seat = this.online.seat ?? this.seat
-    if (this.seat) keepSeat({ ...this.seat, room, name: seats[you].name, others, playing: phase === 'playing' })
-    if (this.hosts === false && host === you) this.chat.note(`You are the host now.${phase === 'playing' ? '' : ' You choose the rules and start the game.'}`)
+    if (this.seat) keepSeat({ ...this.seat, room, name: seats[you].name, others, playing: phase === 'playing' || drafting, drafting, drafted })
+    if (this.hosts === false && host === you) this.chat.note(`You are the host now.${phase === 'playing' || drafting ? '' : ' You choose the rules and start the game.'}`)
     this.hosts = host === you
   }
 
-  /** From the end of a game back to the room. */
+  /** Ends what is on the page. */
+  clear() {
+    this.game?.close()
+    this.draft?.close()
+    this.game = this.draft = this.lobby = null
+  }
+
+  /** From the end of a game or a draft back to the room. */
   toLobby() {
-    this.game.close()
-    this.game = null
+    this.clear()
     this.show(this.online.room)
+  }
+
+  openDraft(room, changing = false) {
+    this.clear()
+    this.draft = new OnlineDraft(this, room, changing)
+  }
+
+  /** After a draft, between the games. Until the player is done, the others wait. */
+  async changeDeck() {
+    await this.online.request('ready', { ready: false })
+    this.openDraft(this.online.room, true)
+    this.draft.update(this.online.room)
+  }
+
+  /** The cards that the player has from a draft. */
+  expectDraft() {
+    const { deck } = this.online.draft ?? {}
+    if (deck) this.looks.expect(listOf(deck))
   }
 
   /** Shows at the names of a seat how loud somebody speaks there. */
@@ -98,6 +136,7 @@ export class OnlinePage {
 
   tick() {
     this.game?.showClock()
+    this.draft?.showSlow()
     const { state, until } = this.online.status
     if (state === 'waiting') this.banner.firstChild.textContent = `${this.online.room ? 'The connection is lost' : 'The server cannot be reached'}. Trying again in ${Math.max(0, Math.ceil((until - Date.now()) / 1000))} s. `
   }
@@ -138,6 +177,7 @@ export class OnlinePage {
       if (answer === 'match') return table?.concedeMatch()
       if (!answer) return
     }
+    if (room?.phase === 'drafting' && !await ask('Leave the draft?', 'A bot goes on with your cards, and you cannot come back.', [['Leave for good', true]])) return
     await this.online.leave()
     // Without a connection, the server did not hear it, and there is no goodbye.
     this.end('')
@@ -151,7 +191,7 @@ export class OnlinePage {
     clearInterval(this.clock)
     for (const end of this.ends) end()
     this.looks.closed = true
-    this.game?.close()
+    this.clear()
     this.voice.stop()
     this.online.forget()
     this.online.close()
@@ -246,31 +286,182 @@ function tidy(card) {
   }
 }
 
-class OnlineGame {
-  constructor(page, room) {
-    const { online, settings } = page
+/** What is around a game or a draft: the bar with the others, and the panels for the chat and the rest. */
+class Around {
+  constructor(page, room, kind) {
+    const { online } = page
     this.page = page
     this.online = online
+    /** What a bot can do here for somebody. */
+    this.does = kind === 'drafting' ? 'draft' : 'play'
+    this.people = h('ul.people')
+    this.standIn = h('button.quiet', { type: 'button', onclick: () => this.letBot(online.room.you, online.room.seats[online.room.you].stand_in ? null : online.welcome.bots[0]) })
+    this.voiceButton = h('button.quiet', { type: 'button', onclick: () => this.toggle('voicing') }, 'Voice')
+    this.emoteButton = h('button.quiet.show-emotes', { type: 'button', title: 'Emotes', 'aria-label': 'Emotes', hidden: !page.emotes.possible || kind === 'drafting', onclick: () => this.toggle('emoting') }, picture('nice'), h('span', {}, 'Emotes'))
+    this.chatButton = h('button.quiet', { type: 'button', onclick: () => this.toggle('chatting') }, 'Chat')
+    this.bar = h('header.bar', {}, h('span.small', { title: 'The code of this room' }, online.seat.room), this.people,
+      h('div.buttons', {}, this.standIn, this.voiceButton, this.emoteButton, this.chatButton, h('button.quiet', { type: 'button', onclick: () => page.leave() }, 'Leave')))
+    this.place = h('div.place')
+    this.element = h(`div.online.${kind}`, {
+      onpointerdown: e => { if (!e.target.closest('.bar, .for-emotes')) this.toggle('emoting', false) },
+    }, this.bar, this.place, h('div.panel.for-voice', {}, page.voice.element), h('div.panel.for-emotes', {}, page.emotes.element), h('div.panel.for-chat', {}, page.chat.element))
+    page.place.replaceChildren(this.element)
+  }
+
+  /** more(seat, number): what else stands at a name. */
+  update(room, more) {
+    const host = room.host === room.you
+    const { key } = document.activeElement?.dataset ?? {}
+    this.people.replaceChildren(...room.seats.map((s, i) => s.kind !== 'free' && h('li', { 'data-voice': i },
+      h(`strong.name.p${i}`, { title: s.name }, s.name),
+      signsOf(s),
+      more(s, i),
+      host && i !== room.you && s.kind === 'player' && !s.left ? h('button.quiet', {
+        type: 'button', 'data-key': `bot ${i}`, 'data-help': i, title: s.stand_in ? `${s.name} decides again` : `A bot decides for ${s.name} until they come back`,
+        onclick: () => this.letBot(i, s.stand_in ? null : this.online.welcome.bots[0]),
+      }, s.stand_in ? 'Stop the bot' : `Let a bot ${this.does}`) : null)).filter(Boolean))
+    if (key) this.people.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus()
+    const me = room.seats[room.you]
+    this.standIn.textContent = me.stand_in ? 'Decide myself again' : `Let a bot ${this.does} for me`
+    this.standIn.className = me.stand_in ? 'main' : 'quiet'
+  }
+
+  async letBot(seat, bot) {
+    try {
+      await this.online.request('stand_in', { seat, bot })
+    } catch (e) {
+      this.page.chat.note(`${sentence(e)}.`)
+    }
+  }
+
+  /** Shows the host who keeps everybody waiting. slow(seat): whether it is that one. */
+  offerHelp(slow) {
+    for (const button of this.people.querySelectorAll('[data-help]')) {
+      const s = this.online.room.seats[button.dataset.help]
+      button.hidden = s.connected && !slow(Number(button.dataset.help)) || Boolean(s.stand_in && s.connected)
+    }
+  }
+
+  /** on: whether it shall be open, or nothing to change that. */
+  toggle(name, on) {
+    if (on !== undefined && on === this.element.classList.contains(name)) return false
+    const open = this.element.classList.toggle(name)
+    // These two lie in the same place.
+    if (open && name !== 'chatting') this.toggle(name === 'voicing' ? 'emoting' : 'voicing', false)
+    for (const [button, its] of [[this.voiceButton, 'voicing'], [this.emoteButton, 'emoting'], [this.chatButton, 'chatting']]) button.setAttribute('aria-expanded', this.element.classList.contains(its))
+    if (name === 'chatting') {
+      if (open) this.page.chat.opened()
+      this.showUnread()
+    }
+    return true
+  }
+
+  showUnread() {
+    const { chat } = this.page
+    if (this.element.classList.contains('chatting')) chat.unread = 0
+    this.chatButton.textContent = chat.unread ? `Chat (${chat.unread})` : 'Chat'
+    this.chatButton.className = chat.unread ? 'main' : 'quiet'
+  }
+}
+
+class OnlineDraft extends Around {
+  /** changing: the draft is over, and the player wants another deck from their cards. */
+  constructor(page, room, changing) {
+    super(page, room, 'drafting')
+    this.slow = []
+    /** Whether the draft is over for all others. */
+    this.back = changing
+    this.way = { onLeave: () => page.toLobby(), leave: 'Back to the room' }
+    const place = h('div.notice', {}, h('p', { role: 'status' }, 'The packs are being opened…'))
+    this.place.append(place)
+    const { set } = room.options.draft
+    const title = this.online.welcome.sets?.find(s => s.code === set)?.name ?? set
+    const { pictures } = page.looks
+    page.cards.draft(set, pictures, () => this.view?.drawSoon()).then(cardOf => {
+      this.open = () => {
+        this.view = new OnlineDraftPage(this.place, {
+          online: this.online, title, cardOf, explain: page.looks.explain, pictures, changing,
+          onDone: () => { if (this.online.room.phase !== 'drafting') page.toLobby() },
+          ...(changing && this.way),
+        })
+      }
+      this.news()
+    }).catch(e => {
+      console.warn('The draft does not open:', e)
+      place.replaceChildren(h('p.problem', { role: 'alert' }, `The cards did not load: ${e.message} Load this page again. Your seat stays yours.`))
+    })
+  }
+
+  /** Whether the player works on a deck that was ready already. */
+  get changing() {
+    return Boolean(this.view?.changing || this.view?.busy || this.back)
+  }
+
+  /** The cards of this page and the draft of the server come in any order. */
+  news() {
+    if (this.closed || !this.online.draft) return
+    if (this.open && !this.view) this.open()
+    else this.view?.news()
+    this.update(this.online.room)
+  }
+
+  update(room) {
+    const { draft } = this.online
+    if (this.closed || !draft) return
+    const seatOf = ({ name }) => draft.seats.find(s => s.name === name)
+    super.update(room, s => seatOf(s) && h('span.small', {}, doing(draft, seatOf(s))))
+    // Since when somebody does the same thing.
+    room.seats.forEach((s, i) => {
+      const { cards, packs, ready } = seatOf(s) ?? {}
+      const todo = draft.stage === 'picking' ? packs > 0 && cards : !ready && 'deck'
+      if (this.slow[i]?.todo !== todo) this.slow[i] = { todo, since: Date.now() }
+      this.slow[i].ready = ready
+    })
+    this.standIn.hidden = room.phase !== 'drafting'
+    if (room.phase !== 'drafting' && !this.back && !this.view?.busy) {
+      // Everybody else is done, and waits now.
+      this.back = true
+      Object.assign(this.view, this.way).draw()
+      this.online.request('ready', { ready: false }).catch(() => {})
+    }
+    document.title = draft.pack ? '● Your pick' : pageTitle
+    this.showSlow()
+  }
+
+  showSlow() {
+    this.offerHelp(seat => {
+      const { todo, since } = this.slow[seat] ?? {}
+      return todo !== false && Date.now() - since > (todo === 'deck' ? LONG_FOR_DECKS : LONG)
+    })
+    for (const button of this.people.querySelectorAll('[data-help]')) if (this.slow[button.dataset.help]?.ready) button.hidden = true
+  }
+
+  toggle(name, on) {
+    const done = super.toggle(name, on)
+    if (done && name === 'chatting' && this.element.classList.contains(name)) this.page.chat.input.focus()
+    return done
+  }
+
+  close() {
+    this.closed = true
+    document.title = pageTitle
+  }
+}
+
+class OnlineGame extends Around {
+  constructor(page, room) {
+    super(page, room, 'playing')
+    const { online, settings } = page
     this.number = room.game
     this.cards = page.looks
     this.cards.onNew = () => this.view.drawSoon()
     settings.fullControl = false
     /** When the newest update came, which has the clock. */
     this.clockAt = performance.now()
-
-    this.people = h('ul.people')
-    this.standIn = h('button.quiet', { type: 'button', onclick: () => this.letBot(online.room.you, this.table.watching ? null : online.welcome.bots[0]) })
-    this.voiceButton = h('button.quiet', { type: 'button', onclick: () => this.toggle('voicing') }, 'Voice')
-    this.emoteButton = h('button.quiet.show-emotes', { type: 'button', title: 'Emotes', 'aria-label': 'Emotes', hidden: !page.emotes.possible, onclick: () => this.toggle('emoting') }, picture('nice'), h('span', {}, 'Emotes'))
-    this.chatButton = h('button.quiet', { type: 'button', onclick: () => this.toggle('chatting') }, 'Chat')
-    this.bar = h('header.bar', {}, h('span.small', { title: 'The code of this room' }, online.seat.room), this.people,
-      h('div.buttons', {}, this.standIn, this.voiceButton, this.emoteButton, this.chatButton, h('button.quiet', { type: 'button', onclick: () => page.leave() }, 'Leave')))
-    const table = h('div.place', {}, h('p.notice', {}, 'The cards are being dealt…'))
+    const table = this.place
+    table.append(h('p.notice', {}, 'The cards are being dealt…'))
     this.rope = h('div.rope', { hidden: true }, h('i'), h('b'))
-    this.element = h('div.online', {
-      onpointerdown: e => { if (!e.target.closest('.bar, .for-emotes')) this.toggle('emoting', false) },
-    }, this.bar, table, h('div.panel.for-voice', {}, page.voice.element), h('div.panel.for-emotes', {}, page.emotes.element), h('div.panel.for-chat', {}, page.chat.element), this.rope)
-    page.place.replaceChildren(this.element)
+    this.element.append(this.rope)
     // On a small screen, the chat would take too much from the log.
     if (innerHeight >= 800 && innerWidth > 820) this.toggle('chatting')
 
@@ -308,20 +499,7 @@ class OnlineGame {
   }
 
   update(room) {
-    const host = room.host === room.you
-    const { key } = document.activeElement?.dataset ?? {}
-    this.people.replaceChildren(...room.seats.map((s, i) => s.kind !== 'free' && h('li', { 'data-voice': i },
-      h(`strong.name.p${i}`, { title: s.name }, s.name),
-      signsOf(s),
-      h('time', { 'data-clock': i }),
-      host && i !== room.you && s.kind === 'player' && !s.left ? h('button.quiet', {
-        type: 'button', 'data-key': `bot ${i}`, 'data-help': i, title: s.stand_in ? `${s.name} decides again` : `A bot decides for ${s.name} until they come back`,
-        onclick: () => this.letBot(i, s.stand_in ? null : this.online.welcome.bots[0]),
-      }, s.stand_in ? 'Stop the bot' : 'Let a bot play') : null)).filter(Boolean))
-    if (key) this.people.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus()
-    const me = room.seats[room.you]
-    this.standIn.textContent = me.stand_in ? 'Decide myself again' : 'Let a bot play for me'
-    this.standIn.className = me.stand_in ? 'main' : 'quiet'
+    super.update(room, (s, i) => h('time', { 'data-clock': i }))
     this.signs()
     this.showClock()
   }
@@ -346,24 +524,13 @@ class OnlineGame {
     this.showRope()
   }
 
-  async letBot(seat, bot) {
-    try {
-      await this.online.request('stand_in', { seat, bot })
-    } catch (e) {
-      this.page.chat.note(`${sentence(e)}.`)
-    }
-  }
-
   /** Time runs on here until the next update. Also shows the host who keeps everybody waiting. */
   showClock() {
     const { room, update } = this.online
     const waits = Date.now() - this.since > LONG
     const { between, state } = this.table ?? {}
     const slow = seat => (between ? !between.ready[seat] : state?.view.waiting_for === seat)
-    for (const button of this.people.querySelectorAll('[data-help]')) {
-      const s = room.seats[button.dataset.help]
-      button.hidden = s.connected && !(waits && slow(Number(button.dataset.help))) || Boolean(s.stand_in && s.connected)
-    }
+    this.offerHelp(seat => waits && slow(seat))
     this.showRope()
     const clock = update?.clock
     if (!clock || room.phase !== 'playing') return
@@ -401,30 +568,14 @@ class OnlineGame {
     this.rope.lastChild.textContent = rope.spare ? time(rope.left) : ''
   }
 
-  // ---- Panels ----
-
-  /** on: whether it shall be open, or nothing to change that. */
   toggle(name, on) {
-    if (on !== undefined && on === this.element.classList.contains(name)) return
-    const open = this.element.classList.toggle(name)
-    // These two lie in the same place.
-    if (open && name !== 'chatting') this.toggle(name === 'voicing' ? 'emoting' : 'voicing', false)
-    for (const [button, its] of [[this.voiceButton, 'voicing'], [this.emoteButton, 'emoting'], [this.chatButton, 'chatting']]) button.setAttribute('aria-expanded', this.element.classList.contains(its))
-    if (name === 'chatting') {
-      if (open) this.page.chat.opened()
-      this.showUnread()
-      if (!this.view) return
-      if (open && this.table?.state && !this.table.settings.panel) this.view.setPanel(true)
-      this.view.onResize()
-      if (open) this.page.chat.input.focus()
-    }
-  }
-
-  showUnread() {
-    const { chat } = this.page
-    if (this.element.classList.contains('chatting')) chat.unread = 0
-    this.chatButton.textContent = chat.unread ? `Chat (${chat.unread})` : 'Chat'
-    this.chatButton.className = chat.unread ? 'main' : 'quiet'
+    const done = super.toggle(name, on)
+    if (!done || name !== 'chatting' || !this.view) return done
+    const open = this.element.classList.contains(name)
+    if (open && this.table?.state && !this.table.settings.panel) this.view.setPanel(true)
+    this.view.onResize()
+    if (open) this.page.chat.input.focus()
+    return done
   }
 
   close() {

@@ -7,10 +7,13 @@ import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
+import { addLands } from './draft.js'
 import { BUILT_IN, autoChoice, definitionOf, kindOf, steps } from './game.js'
 import { whyOut } from './news.js'
 import { Online } from './online.js'
+import { doing, OnlineDrafting } from './online-draft.js'
 import { cardsIn, OnlineTable, ropeOf } from './online-table.js'
+import { packs } from './packs/index.js'
 import starter from './packs/starter.js'
 import { loudness, Speech } from './voice.js'
 
@@ -32,7 +35,10 @@ const address = program ? `127.0.0.1:${20000 + process.pid % 10000}` : 'stand-in
 // ---- The stand-in ----
 
 /** One room with two seats and no bots. It says what docs/PROTOCOL.md of the server says, as far as a game needs it. */
-const room = { seats: [], game: null, number: 0, seen: [0, 0], options: { format: 'open', seats: 2, best_of: 1 } }
+const newRoom = () => ({ seats: [], game: null, draft: null, number: 0, seen: [0, 0], options: { format: 'open', seats: 2, best_of: 1 } })
+let room = newRoom()
+/** The text of the set that somebody drafts on the stand-in. */
+let set
 
 class StandInSocket {
   constructor() {
@@ -77,9 +83,11 @@ class StandInSocket {
     }
     switch (type) {
       case 'hello':
-        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'emote', 'foresee_fight', 'payment'] })
+        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'draft', 'emote', 'foresee_fight', 'payment'], sets: [{ code: 'fdn', name: 'Foundations' }] })
         return done()
       case 'create': case 'join':
+        if (type === 'create') room = newRoom()
+        Object.assign(room.options, m.options)
         this.seat = room.seats.length
         room.seats.push({ name: m.name, token: `secret ${this.seat}`, socket: this, prefs: null })
         this.say({ type: 'seated', room: 'AAAAAA', seat: this.seat, token: `secret ${this.seat}` })
@@ -93,7 +101,8 @@ class StandInSocket {
         this.say({ type: 'seated', room: 'AAAAAA', seat: this.seat, token: m.token })
         done()
         showRoom()
-        return show(this.seat)
+        showDraft(this.seat)
+        return room.game && show(this.seat)
       case 'deck': seat.deck = JSON.parse(engine.parseDeck(m.list)); return done()
       case 'options':
         Object.assign(room.options, m.options)
@@ -101,13 +110,38 @@ class StandInSocket {
         return showRoom()
       case 'prefs': seat.prefs = m; return
       case 'start':
+        if (room.options.draft && !drafted()) {
+          const [bot] = JSON.parse(engine.draftBots())
+          const seats = Array.from({ length: room.options.draft.seats }, (_, i) => room.seats[i] ? { name: room.seats[i].name } : { name: `Bot ${i}`, bot })
+          room.draft = new engine.DraftSession(`{"sets":[${set},${set},${set}],"seed":"7","seats":${JSON.stringify(seats)}}`)
+          done()
+          showRoom()
+          return showDraft()
+        }
         room.number++
-        room.game = new engine.GameSession(JSON.stringify({ format: 'open', seed: room.number, best_of: room.options.best_of, seats: room.seats.map(({ name, deck }) => ({ name, deck })) }))
+        room.game = new engine.GameSession(JSON.stringify({
+          format: room.draft ? 'limited' : 'open', seed: room.number, best_of: room.options.best_of,
+          seats: room.seats.map(({ name, deck }, i) => ({ name, deck: room.draft ? JSON.parse(room.draft.deck(i)) : deck }))
+        }))
         room.seen = [0, 0]
         room.asked = -1
         done()
         showRoom()
         return goOn()
+      case 'pick': case 'draft_deck': {
+        const answer = JSON.parse(room.draft.handle(this.seat, JSON.stringify(type === 'pick' ? { type, revision: m.revision, card: m.card } : { type: 'deck', main: m.main })))
+        if (answer.type === 'error') return this.say({ ...answer, id })
+        done()
+        showDraft()
+        return drafted() && showRoom()
+      }
+      case 'draft_advice':
+        this.say({ ...JSON.parse(room.draft.handle(this.seat, '{"type":"ask_bot"}')), type, id })
+        return done()
+      case 'draft_again':
+        room.draft = null
+        done()
+        return showRoom()
       case 'choose': return act({ type, revision: m.revision, option: m.option })
       case 'take_back': return act({ type, revision: m.revision })
       case 'concede': case 'concede_match': case 'next_card': case 'show_hand': return act({ type })
@@ -130,8 +164,17 @@ class StandInSocket {
 
 function showRoom() {
   const seats = room.seats.map(s => ({ kind: 'player', name: s.name, connected: Boolean(s.socket), ready: true, deck: null, stand_in: null, left: false }))
-  const phase = !room.game ? 'lobby' : room.game.waitingFor() === undefined ? 'over' : 'playing'
-  room.seats.forEach((s, you) => s.socket?.say({ type: 'room', room: 'AAAAAA', phase, game: room.number, host: 0, you, options: room.options, seats }))
+  const phase = room.draft && !drafted() ? 'drafting' : !room.game ? 'lobby' : room.game.waitingFor() === undefined ? 'over' : 'playing'
+  room.seats.forEach((s, you) => s.socket?.say({ type: 'room', room: 'AAAAAA', phase, game: room.number, host: 0, you, options: room.options, seats, ...(drafted() && { drafted: true }) }))
+}
+
+/** Whether everybody has a deck from a draft. */
+const drafted = () => room.draft !== null && room.seats.every((_, i) => room.draft.deck(i))
+
+/** Shows the draft to everybody, or to one seat. */
+function showDraft(only) {
+  if (!room.draft) return
+  room.seats.forEach((s, i) => (only ?? i) === i && s.socket?.say(JSON.parse(room.draft.handle(i, '{"type":"look"}'))))
 }
 
 const look = seat => JSON.parse(room.game.handle(seat, JSON.stringify({ type: 'look', seen: room.seen[seat] })))
@@ -438,6 +481,86 @@ async function match(players) {
   await ann.online.request('options', { options: { best_of: 1 } })
 }
 
+/**
+ * Two people draft with bots and play with these decks. Like the page, this uses only what OnlineDrafting has.
+ * On a server, every seat is a stranger's, so the cards of a pack are never the same twice here.
+ */
+async function draft() {
+  const players = [new Player('Ann'), new Player('Ben')]
+  const [ann, ben] = players
+  await ann.online.create('Ann', { format: 'open', seats: 2, pace_ms: 0 })
+  if (!ann.online.can('draft') || !ann.online.welcome.sets?.length) return ann.online.close()
+  // Node does not fetch files, so what lies next to the page is read here. The health of a server was asked before.
+  globalThis.fetch = async url => ({ ok: true, text: () => readFile(url, 'utf8') })
+  set = await packs.real.sets.fdn.load()
+  engine.useCards(await packs.real.load())
+  engine.useFormats(...await packs.real.formats())
+  const cardOf = name => JSON.parse(engine.card(name))
+  await ann.online.request('options', { options: { draft: { set: 'fdn', seats: 4 }, best_of: 3 } })
+  await ben.online.join(ann.online.seat.room, 'Ben')
+  const begin = async () => {
+    if (program) for (const p of players) await p.online.request('ready', { ready: true })
+    await ann.online.request('start')
+    await until('the packs', () => players.every(p => p.online.room.phase === 'drafting' && p.online.draft?.pack))
+  }
+  await begin()
+  for (const p of players) p.draft = new OnlineDrafting(p.online)
+  const size = ann.draft.state.pack.length
+  await ann.draft.pick(0)
+  await assert.rejects(ben.draft.pick(99))
+  // Ben hasn't picked yet, wherever the two sit around the table.
+  await until('the news', () => ben.draft.state.seats[ann.draft.state.seat].cards === 1)
+  const { packs: piled } = ben.draft.state.seats[ben.draft.state.seat]
+  assert.equal(doing(ben.draft.state, { cards: 0, packs: piled }), `${piled} ${piled === 1 ? 'pack' : 'packs'} to pick from`)
+  assert.equal(doing(ben.draft.state, { cards: 1, packs: 0 }), 'waits, 1 card')
+  const person = async p => {
+    for (;;) {
+      await until('a pack', () => p.draft.state.pack || p.draft.state.stage !== 'picking')
+      const { pack, pool, stage } = p.draft.state
+      if (stage !== 'picking') return
+      const card = pool.length % 5 ? await p.draft.advice : 0
+      await p.draft.pick(card)
+      // The page already has the card when the pick is done.
+      assert.deepEqual(p.draft.state.pool.map(c => c.name), [...pool, pack[card]].map(c => c.name))
+      if (pool.length === size + 3) await p.online.comeBack()
+    }
+  }
+  await Promise.all(players.map(person))
+  await until('the end of the draft', () => players.every(p => p.draft.state.stage === 'building'))
+  for (const p of players) {
+    const side = p.draft.building(cardOf)
+    assert.equal(side.size('main'), 0)
+    p.draft.take(side, await p.draft.suggestion)
+    assert(addLands(side, cardOf))
+    assert.equal(side.size('main'), 40)
+    await assert.rejects(p.draft.play({ main: [['Forest', 39]] }), /40/)
+    await p.draft.play(side.deck)
+    assert.deepEqual(p.draft.building(cardOf).now.main, side.now.main)
+    assert.equal(doing(p.draft.state, p.draft.state.seats[p.draft.state.seat]), 'ready')
+  }
+  await until('the decks', () => players.every(p => p.online.room.drafted && p.online.room.phase === 'lobby'))
+  // Then they play a match with what they drafted, and everything else is the sideboard.
+  if (program) for (const p of players) await p.online.request('ready', { ready: true })
+  await ann.online.request('start')
+  await until('the game', () => players.every(p => p.table?.state))
+  for (let i = 0; i < 40; i++) for (const p of players) if (p.table.myTurnToChoose) await p.table.choose(easy(p.table))
+  await ann.table.concede()
+  await until('the end of the first game', () => players.every(p => p.table.between))
+  const { main, sideboard } = ben.table.match.next.original
+  const amount = list => list.reduce((n, [name, m]) => n + (ben.draft.state.free_cards.includes(name) ? 0 : m), 0)
+  assert.equal(amount(main) + amount(sideboard), ben.draft.state.pool.filter(c => !ben.draft.state.free_cards.includes(c.name)).length)
+  await ann.online.request('concede_match')
+  await until('the end of the match', () => players.every(p => p.online.room.phase === 'over' && p.table.match.result))
+  // Another draft, with new packs and without the old cards.
+  await ann.online.draftAgain()
+  await until('the lobby', () => players.every(p => !p.online.room.drafted))
+  assert.equal(ann.online.draft, null)
+  await begin()
+  assert.equal(ben.online.draft.pool.length, 0)
+  for (const p of players) { p.table.close(); p.online.close() }
+  return 6 * size
+}
+
 /** An answer that does as little as possible. */
 const easy = table => {
   const { options } = table.state.decision
@@ -623,7 +746,8 @@ try {
     assert.deepEqual(seen.sort(), [[0, 1, 'good_game'], [1, 1, 'good_game']])
   }
   for (const p of players) { p.table.close(); p.online.close() }
-  console.log(`ok: ${total.choices} choices on ${program ? 'the server' : 'the stand-in'}`)
+  const picks = await draft()
+  console.log(`ok: ${total.choices} choices and ${picks ?? 'no'} picks on ${program ? 'the server' : 'the stand-in'}`)
 } finally {
   server?.kill('SIGKILL')
 }
