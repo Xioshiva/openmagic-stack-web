@@ -69,7 +69,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
   page stops for that. "At useful moments" stops when you can use something: in your main
   phases, at the end of the opponent's turn, when the opponent uses something you can
   answer, and at every step of a fight, also before anybody attacks and before blocks. The button
-  says what comes next. If nobody attacks, it only stops at the beginning of combat. Choose "at every step" to test the timing rules.
+  says what comes next. If nobody attacks, it only stops at the beginning of combat.
+  Choose "at every step" to test the timing rules.
 - **Stops** are steps where the game always waits for you. Click the marks next to a step on
   the bar, one for your own turns and one for your opponents'. A stop also interrupts skipping,
   and when you act, attack or block there, the skipping ends.
