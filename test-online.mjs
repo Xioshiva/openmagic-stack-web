@@ -312,6 +312,29 @@ async function scry(players) {
   for (const p of players) p.table.close()
 }
 
+/** Ann takes two mulligans and chooses two cards for the bottom. The server hears of it when she ends the mulligan. */
+async function mulligan(players) {
+  const [ann, ben] = players
+  await start(players, lists.study)
+  const hand = () => ann.table.state.view.hand.map(c => c.id)
+  while (ann.table.mulligans < 2 || !ann.table.myTurnToChoose) {
+    if (ben.table.myTurnToChoose) await ben.table.choose(easy(ben.table))
+    if (ann.table.myTurnToChoose) await ann.table.choose(ann.table.state.decision.options.find(o => o.choice === 'mulligan'))
+    await wait(1)
+  }
+  const cards = hand()
+  ann.table.keepHand()
+  assert.deepEqual(ann.table.toBottom, { cards, need: 2, chosen: [], back: true })
+  for (const id of [cards[0], cards[6], cards[0], cards[3]]) ann.table.toggleBottom(id)
+  const { draws } = ann
+  await ann.table.endMulligan()
+  assert.deepEqual([ann.table.error, ann.table.toBottom, ann.draws], [null, null, draws + 1])
+  assert.deepEqual(hand().slice(0, 5), [0, 1, 2, 4, 5].map(i => cards[i]))
+  ann.table.concede()
+  await until('the end', () => players.every(p => p.table.state.view.result))
+  for (const p of players) p.table.close()
+}
+
 /** Ann doesn't want to be asked for her Altar Fanatics again, and the server doesn't know about that. */
 async function hush(players) {
   const [ann, ben] = players
@@ -488,6 +511,7 @@ try {
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
   await scry(players)
   await hush(players)
+  await mulligan(players)
   await match(players)
 
   // With full control, every step asks. Stops and skipping work as in a game alone.

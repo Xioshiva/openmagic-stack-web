@@ -640,6 +640,94 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   }
 }
 
+// After a mulligan, the player chooses the cards for the bottom, and can change their mind until they say that it ends.
+{
+  engine.useCards()
+  const free = (id, free_mulligan) => ({ id, name: id, min_players: 2, max_players: 6, config: { free_mulligan } })
+  engine.useFormats(JSON.stringify([free('kind', true), free('strict', false)]))
+  const deck = JSON.parse(engine.parseDeck('30 Forest\n30 Timber Bear'))
+  const begin = async (bots, more) => {
+    const seats = [{ name: 'Ann', deck }, ...Array.from({ length: bots }, (_, i) => ({ name: `Ben ${i}`, deck, bot: 'rules' }))]
+    const table = new Table(engine, { format: 'open', seed: 4, seats, ...more }, { ...defaults, delay: 0 }, () => {})
+    await table.run()
+    return table
+  }
+  const kind = table => kindOf(table.state.decision)[0]
+  const again = async table => {
+    assert.equal(kind(table), 'mulligan')
+    await table.choose(table.state.decision.options.find(o => o.choice === 'mulligan'))
+  }
+  const hand = table => table.state.view.hand.map(c => c.id)
+  /** The hand is kept, and the game goes on with it. */
+  const begun = (table, cards) => assert.deepEqual([table.error, table.toBottom, table.mulligans > 0 && kind(table) === 'mulligan', hand(table).slice(0, cards.length)], [null, null, false, cards])
+
+  // What a hand costs: none without a mulligan, and the first one is free with more than two players or if the format says so.
+  for (const [bots, format, taken, cost] of [[1, null, 0, 0], [1, null, 1, 1], [1, null, 3, 3], [2, null, 1, 0], [2, null, 2, 1], [1, 'kind', 1, 0], [1, 'kind', 2, 1], [2, 'strict', 1, 1]]) {
+    const table = await begin(bots, format && { format })
+    for (let i = 0; i < taken; i++) await again(table)
+    const what = JSON.stringify([bots, format, taken])
+    assert.deepEqual([table.mulligans, table.mulliganCost, table.toBottom], [taken, cost, null], what)
+    const cards = hand(table)
+    await table.keepHand()
+    assert.equal(table.toBottom?.need ?? 0, cost, what)
+    if (cost) {
+      for (const id of cards.slice(0, cost)) table.toggleBottom(id)
+      await table.endMulligan()
+    }
+    begun(table, cards.slice(cost))
+    assert.equal(table.log.filter(line => line === 'Ann keeps').length, 1, what)
+  }
+
+  const table = await begin(1)
+  await again(table)
+  await again(table)
+  const cards = hand(table)
+  table.keepHand()
+  const { revision } = table.state
+  assert.deepEqual(table.toBottom, { cards, need: 2, chosen: [], back: true })
+  // Nothing ends without enough cards, and a third one has to wait until one comes back.
+  table.toggleBottom(cards[1])
+  assert.equal(table.endMulligan(), undefined)
+  for (const id of [cards[4], cards[5]]) table.toggleBottom(id)
+  assert.deepEqual(table.toBottom.chosen, [cards[1], cards[4]])
+  for (const id of [cards[1], cards[6], 12345]) table.toggleBottom(id)
+  assert.deepEqual(table.toBottom.chosen, [cards[4], cards[6]])
+  // On the way back, all of it is forgotten, and the engine has heard nothing of it.
+  table.unkeep()
+  assert.deepEqual([table.toBottom, kind(table), table.state.revision], [null, 'mulligan', revision])
+  table.keepHand()
+  for (const id of [cards[6], cards[0]]) table.toggleBottom(id)
+  assert.equal(table.state.revision, revision)
+  await table.endMulligan()
+  begun(table, cards.slice(1, 6))
+
+  // With one card, a click on another one is enough.
+  const other = await begin(1)
+  await again(other)
+  const seven = hand(other)
+  other.keepHand()
+  for (const id of [seven[0], seven[3]]) other.toggleBottom(id)
+  assert.deepEqual(other.toBottom.chosen, [seven[3]])
+  other.toggleBottom(seven[3])
+  assert.deepEqual(other.toBottom.chosen, [])
+  other.toggleBottom(seven[2])
+  await other.endMulligan()
+  begun(other, seven.filter((_, i) => i !== 2))
+
+  // A game that somebody left in the middle of this question goes on there.
+  const first = await begin(1)
+  for (let i = 0; i < 3; i++) await again(first)
+  const before = hand(first)
+  for (const choice of ['keep', null]) await first.choose(first.state.decision.options.find(o => !choice || o.choice === choice))
+  const later = new Table(engine, null, { ...defaults, delay: 0 }, () => {}, {}, first.game.record())
+  await later.run()
+  assert.deepEqual(later.toBottom, { cards: before.slice(1), need: 2, chosen: [], back: false })
+  later.unkeep()
+  for (const id of [before[6], before[1]]) later.toggleBottom(id)
+  await later.endMulligan()
+  begun(later, before.slice(2, 6))
+}
+
 // The same in whole games. Ann never casts anything, so all questions come from the settings.
 {
   engine.useCards()

@@ -216,6 +216,9 @@ div.pile-zone b { text-align: center; }
 .tapped .stats { right: -6px; top: 10px; bottom: auto; rotate: -90deg; }
 .tapped .hurt { left: auto; right: 18px; top: 14px; bottom: auto; rotate: -90deg; transform-origin: right top; }
 .card.away { opacity: .4; filter: grayscale(1); }
+.card.leaving { isolation: isolate; }
+.card.leaving::before { content: ''; position: absolute; z-index: 1; inset: 0; border-radius: inherit; background: #17181ba6; }
+.card .where { position: absolute; z-index: 1; inset: 38% 0 auto; padding: 3px; background: #17181b; color: var(--act); font-weight: 700; font-size: 13px; line-height: 1.2; text-align: center; }
 .card.tapped { rotate: 90deg; }
 .card.tapped, .measured :is(.creatures, .lands) .card { margin-inline: calc((var(--card-h) - var(--card-w)) / 2); }
 .card.attacking { box-shadow: 0 0 0 3px var(--attack); translate: 0 -9px; }
@@ -523,6 +526,8 @@ dialog .buttons { margin-top: 16px; }
   .prompt .switch i { display: none; }
   .open-panel { grid-area: panel; width: 42px; height: 42px; padding: 8px; }
   .hand { order: 3; flex: none; overflow: auto hidden; }
+  /* The next card may lie on the right half of this one. */
+  .hand .where { font-size: 12px; text-align: left; }
 
   .others.many { display: grid; grid-template: auto auto minmax(0, 1fr) / repeat(var(--others), minmax(0, 1fr)); gap: 0 4px; flex-basis: 84px; padding: 4px 4px 0; background: var(--info); }
   .many :is(.area, .info) { display: contents; }
