@@ -15,7 +15,7 @@ import { packs } from './packs/index.js'
 import { isToken, tokenQuery } from './pictures.js'
 import { Sideboarding } from './sideboard.js'
 import { soundOf } from './sounds.js'
-import { insteadOf, printedColor } from './view.js'
+import { insteadOf, printedColor, View } from './view.js'
 
 await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
 
@@ -352,6 +352,30 @@ await withCards(packs.real, async () => {
   }
   assert.deepEqual([...asked].sort(), ['Rest in Peace: exile it', "Wheel of Sun and Moon: put it on the bottom of its owner's library"])
   assert.equal(insteadOf('exile it'), 'Exile it')
+  assert.equal(insteadOf('Apply Rest in Peace: If anything would go to a graveyard from anywhere, exile it instead.'), 'Rest in Peace: exile it')
+  assert.equal(insteadOf('Apply Rest in Peace first'), 'Rest in Peace')
+})
+
+// Questions say what a yes and a no do, and how many are left, and the buttons say no more than that.
+await withCards(packs.real, async () => {
+  const mine = { main: [['Island', 18], ['Swamp', 14], ['Faerie Impostor', 10], ['Memnite', 6], ['Mycosynth Wellspring', 8], ['Bog Down', 8]] }
+  const seats = [{ name: 'Ann', deck: mine }, { name: 'Ben', deck: { main: [['Swamp', 24], ['Mind Rot', 36]] }, bot: 'rules' }]
+  const asked = new Map()
+  for (let seed = 1; seed < 5; seed++) {
+    const table = new Table(engine, { format: 'open', seed, seats }, { ...defaults, delay: 0, hits: false }, () => {})
+    await table.run()
+    const page = Object.assign(Object.create(View.prototype), { table, byObject: new Map() })
+    for (let i = 0; i < 150 && table.state.decision; i++) {
+      page.state = table.state
+      const { options } = page.state.decision
+      if (['may', 'may_pay', 'pay_extra', 'discard'].includes(kindOf(page.state.decision)[0])) asked.set(page.question(), options.map(o => page.label(o)).slice(0, 2).join())
+      await table.choose(options.find(o => o.choice.play_land) ?? options.find(o => o.choice.cast) ?? options.find(o => ['pass', 'keep'].includes(o.choice)) ?? options[i % options.length])
+    }
+  }
+  assert.equal(asked.get("Faerie Impostor: return another creature to its owner's hand? If not, sacrifice Faerie Impostor."), 'Yes,No')
+  assert.equal(asked.get('Mycosynth Wellspring: search for a basic land card?'), 'Yes,No')
+  assert.equal(asked.get('Bog Down: sacrifice 2 lands for kicker?'), 'Yes,No')
+  assert(asked.has('Discard 2 cards.') && asked.has('Discard another card.'), [...asked.keys()].join('\n'))
 })
 
 // Who begins, if that is not left to chance. The record of such a game goes on like any other.
