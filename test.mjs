@@ -1170,6 +1170,11 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   // What is on the way without a plan can be foreseen, too.
   assert.deepEqual(table.fightAhead, {})
   const { players: [cat] } = await table.foresee(table.fightAhead)
+  // The engine does not look ahead from the middle of a spell, or while triggers wait for their order.
+  const { state } = table
+  table.state = { ...state, decision: { ...state.decision, kind: 'order_triggers' } }
+  assert.equal(table.fightAhead, null)
+  table.state = state
   assert.deepEqual([cat.player, cat.damage, cat.life], [2, all, 20 - all])
 }
 

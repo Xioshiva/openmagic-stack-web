@@ -457,6 +457,8 @@ export class AnyTable {
         ? { creature: attack.attacker, against: attack.defender } : { creature: block.blocker, against: { object: block.attacker } }))
       return plan.length || view.combat.length ? { plan } : null
     }
+    // In the middle of a spell or a trigger, the engine can't look ahead.
+    if (kindOf(this.state.decision)[0] !== 'priority') return null
     return view.combat.length && ['declare_attackers', 'declare_blockers', 'first_strike_damage'].includes(view.step) ? {} : null
   }
 
