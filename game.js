@@ -56,6 +56,19 @@ export function definitionOf(number, read) {
   return card.faces?.[(number >>> 28) - 1] ?? card
 }
 
+/**
+ * The words of each of `count` modes, from a text such as "When this enters: choose 1: draw 1; or gain 4 life. Flying."
+ * Empty if they can't be told apart.
+ */
+export function modesIn(text, count) {
+  const [, all] = /\bchooses? [^:]*: (.*)/is.exec(text ?? '') ?? []
+  const parts = all?.split('; or ') ?? []
+  if (!count || parts.length !== count) return []
+  // After the last one, the text of the card can go on.
+  parts.push(parts.pop().replace(/\.(\s.*)?$/s, ''))
+  return parts.map(p => p.replace(/^./, c => c.toUpperCase()))
+}
+
 /** Where the game is on the way to `skip`: "before", "there", or "past" it. */
 export function progress(view, skip) {
   if (skip?.turn !== view.turn) return 'past'

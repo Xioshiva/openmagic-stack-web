@@ -127,6 +127,8 @@ div.pile-zone b { text-align: center; }
 .stack { min-width: 0; padding: 6px; border-radius: 3px; background: var(--stack); display: flex; overflow: hidden; }
 .stack .item { position: relative; flex: none; display: block; width: clamp(64px, 12.5vh, 104px); padding: 0; border: 0; border-radius: 5px; text-align: left; background: var(--panel); font-size: 12px; }
 .stack .item:not(.pic) { overflow-wrap: anywhere; min-height: 64px; padding: 5px 6px 18px; border: 1px solid #0008; }
+.stack .item.words { aspect-ratio: 488 / 680; overflow: hidden; color: #1c1c1a; background: var(--face); border: 2px solid var(--edge); font-weight: 700; line-height: 1.2; }
+.stack .item.words p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; margin-top: 3px; font-weight: 400; font-size: 11px; }
 .stack .item img { position: relative; display: block; width: 100%; aspect-ratio: 488 / 680; border-radius: 4.6%; }
 .stack .item:hover { z-index: 1; }
 .stack .item b { position: absolute; top: 4px; right: 4px; min-width: 20px; line-height: 20px; border-radius: 10px; text-align: center; background: #fff; color: #17181b; border: 1px solid #000; font-size: 12px; }
