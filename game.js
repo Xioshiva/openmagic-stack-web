@@ -39,13 +39,19 @@ export const steps = [
 ]
 
 /**
+ * From this number on, cards come from the rules and not from a pack: what a face-down card looks like, emblems,
+ * the monarch, speed and so on. See `CardId::BUILT_IN` in the engine.
+ */
+export const BUILT_IN = 2 ** 28 - 64
+
+/**
  * The definition of a card, or of one of its sides. The highest bits of a card number say which
  * side is up: 0 is the card itself, 1 the first of its `faces`. `read` finds a card by the rest.
  */
 export function definitionOf(number, read) {
   const front = number & 0xfffffff
-  // The last sixteen numbers stand for face-down cards, see `FaceDown::card` in the engine.
-  if (front >= 0xffffff0) return { name: '', types: ['creature'], power: 2, toughness: 2, text: 'Face down.' }
+  // The name and the text of the others stand in the view. Nobody asks for them here.
+  if (front >= BUILT_IN) return { name: '', types: ['creature'], power: 2, toughness: 2, text: 'Face down.' }
   const card = read(front)
   return card.faces?.[(number >>> 28) - 1] ?? card
 }

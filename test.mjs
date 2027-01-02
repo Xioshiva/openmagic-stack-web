@@ -6,7 +6,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
-import { autoChoice, choiceOf, defaults, fighters, kindOf, objectOf, placeOf, shift, steps, Table } from './game.js'
+import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, objectOf, placeOf, shift, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -553,6 +553,35 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   assert(cardsSeen.length && cardsSeen.every(c => c.owner === 1 && c.zone === 'hand'))
   await table.choose(table.state.decision.options[0])
   assert.notEqual(kind(), 'look')
+}
+
+// Face-down cards, emblems, the monarch and so on come from the rules. No pack has them, but the page draws them, too.
+{
+  const everything = {
+    name: 'Everything at Once', cost: '{0}', types: ['sorcery'],
+    spell: { effects: [
+      { gain_title: { title: 'monarch' } }, { gain_title: { title: 'initiative' } }, { speed_up: 'you' }, { the_ring_tempts: 'you' },
+      { get_counters: { kind: 'rad', count: 1 } }, { emblem: { abilities: [], text: 'Nothing.' } },
+      { manifest: { what: { top_cards: { count: 1 } } } }, { manifest: { what: { top_cards: { count: 1 } }, cloak: true } },
+    ] },
+  }
+  engine.useCards(JSON.stringify([cards[0], everything]))
+  const names = JSON.parse(engine.cardNames())
+  const deck = { main: [['Forest', 30], [everything.name, 30]] }
+  const table = new Table(engine, { format: 'open', seed: 2, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }] }, { delay: 0, ...settings }, () => {})
+  await table.run()
+  const found = new Set()
+  for (let i = 0; i < 40 && table.state.decision; i++) {
+    const { options } = table.state.decision
+    await table.choose(options.find(o => o.choice.cast) ?? options[0])
+    const { players, battlefield } = table.state.view
+    for (const { card, now } of [...battlefield, ...players.flatMap(p => p.command)]) {
+      const definition = definitionOf(card, front => JSON.parse(engine.card(names[front])))
+      if (!names.includes(now.name)) found.add(now.name)
+      if (!names.includes(now.name)) assert.equal(definition.name, '')
+    }
+  }
+  assert.deepEqual([...found].sort(), ['', 'Emblem', 'Radiation', 'Speed', 'The Initiative', 'The Monarch', 'The Ring'])
 }
 
 // Cards that go into a library: one answer says the order of all, and what goes to the bottom or the graveyard.

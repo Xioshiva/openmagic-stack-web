@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { gzipSync } from 'node:zlib'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
-import { autoChoice, definitionOf, kindOf, steps } from './game.js'
+import { BUILT_IN, autoChoice, definitionOf, kindOf, steps } from './game.js'
 import { whyOut } from './news.js'
 import { Online } from './online.js'
 import { cardsIn, OnlineTable } from './online-table.js'
@@ -178,7 +178,7 @@ class Player {
 
   sit() {
     this.table = new OnlineTable(this.online, this.settings, async numbers => {
-      const fronts = [...numbers].map(n => n & 0xfffffff).filter(n => n < 0xffffff0)
+      const fronts = [...numbers].map(n => n & 0xfffffff).filter(n => n < BUILT_IN)
       await this.online.cards(fronts)
       for (const n of fronts) this.known.set(n, this.online.definitions.get(n))
     }, table => {

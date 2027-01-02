@@ -1,6 +1,6 @@
 // A room on a server from taking a seat to leaving it: the lobby, the game, and what
 // belongs to both, such as the chat. Names and chat come from strangers. h() never reads text as HTML.
-import { definitionOf } from './game.js'
+import { BUILT_IN, definitionOf } from './game.js'
 import { copyButton, Lobby, refocus, signsOf } from './lobby.js'
 import { OnlineTable, sentence } from './online-table.js'
 import { packs } from './packs/index.js'
@@ -156,7 +156,7 @@ class ServerCards {
   }
 
   async learn(numbers) {
-    const fronts = [...numbers].map(n => n & 0xfffffff).filter(n => n < 0xffffff0 && !this.known.has(n))
+    const fronts = [...numbers].map(n => n & 0xfffffff).filter(n => n < BUILT_IN && !this.known.has(n))
     if (!fronts.length) return
     await this.online.cards(fronts)
     for (const n of fronts) {
