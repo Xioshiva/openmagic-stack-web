@@ -13,6 +13,7 @@ export default {
   },
   easy: ['Name of the deck'],              // decks to show first where every card is allowed, or leave it out
   formats: async () => [formats, pools],   // what `useFormats` takes, or leave it out for the engine's own
+  sets: { mine: { name: 'My cards', load: () => '{"code": "mine", …}' } }, // what can be drafted, see engine/docs/DRAFT.md, or leave it out
   first: { mine: '…', theirs: '…' },       // two easy decks for a first game with explanations, or leave it out
   pictures: {                              // leave it out to draw text cards and the page's own mana symbols
     printings: { Badger: 'abc' },          // which set to take the picture from

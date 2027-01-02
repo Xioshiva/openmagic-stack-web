@@ -6,7 +6,7 @@ const sum = list => [...list.values()].reduce((a, b) => a + b, 0)
 const other = { main: 'sideboard', sideboard: 'main' }
 
 /** What a cost is worth: "{2}{G}" is 3. */
-const worth = cost => [...(cost ?? '').matchAll(/\{([^}]+)\}/g)].reduce((n, [, s]) => n + (/^\d+$/.test(s) ? Number(s) : s === 'X' ? 0 : 1), 0)
+export const worth = cost => [...(cost ?? '').matchAll(/\{([^}]+)\}/g)].reduce((n, [, s]) => n + (/^\d+$/.test(s) ? Number(s) : s === 'X' ? 0 : 1), 0)
 
 const groups = ['Creatures', 'Other spells', 'Lands']
 function groupOf(card) {

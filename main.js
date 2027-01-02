@@ -4,6 +4,8 @@ import { CardSearch } from './card-search.js'
 import { credits } from './credits.js'
 import { DeckField } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
+import { Drafting } from './draft.js'
+import { DraftPage } from './draft-page.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { waitFor } from './loading.js'
@@ -15,7 +17,7 @@ import { packs } from './packs/index.js'
 import { loadPictures } from './pictures.js'
 import { keptSeats } from './seats.js'
 import { save, saved, tabStorage } from './storage.js'
-import { h, pictureKey, View } from './view.js'
+import { ask, h, pictureKey, View } from './view.js'
 
 const root = document.getElementById('app')
 const settings = savedSettings()
@@ -45,8 +47,8 @@ const saveSettings = () => save('settings', { ...settings, fullControl: false })
 
 /** The buttons that change between the two start screens. */
 const modes = now => h('nav.modes', { 'aria-label': 'How to play' }, [
-  ['alone', 'Play against bots', aloneScreen], ['together', 'Play with others', () => togetherScreen()],
-].map(([id, label, show]) => h('button', {
+  ['alone', 'Play against bots', aloneScreen], ['draft', 'Draft', () => draftScreen()], ['together', 'Play with others', () => togetherScreen()],
+].filter(([id]) => id !== 'draft' || draftSets().length).map(([id, label, show]) => h('button', {
   type: 'button', ...(id === now && { 'aria-current': 'page' }),
   onclick: async () => {
     await show()
@@ -55,16 +57,21 @@ const modes = now => h('nav.modes', { 'aria-label': 'How to play' }, [
 }, label)))
 
 async function aloneScreen() {
+  if (await loaded('alone')) await startScreen()
+}
+
+/** Whether the engine is there. Otherwise it says so below the buttons for the start screens. */
+async function loaded(now) {
   try {
     await ready
+    return true
   } catch (e) {
-    root.replaceChildren(h('div.start', {}, modes('alone'),
+    root.replaceChildren(h('div.start', {}, modes(now),
       h('p', {}, typeof DecompressionStream === 'undefined'
         ? 'This browser is too old for the game. One from 2023 or later can play it.'
         : `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`)))
-    return
+    return false
   }
-  await startScreen()
 }
 
 async function startScreen() {
@@ -151,7 +158,7 @@ async function startScreen() {
     h('p.small', {}, 'The same number and the same decks give the same game again, for example to show somebody a mistake.'))
   const start = h('button.main', { type: 'button', onclick: () => begin(new FormData(form)) }, 'Start game')
   // Previews in other apps often forbid sending forms, so the button does it all.
-  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, waysBack(keptSeats().filter(s => s.playing), backTo), keptGame(), firstGame(),
+  const form = h('form.start', { onsubmit: e => e.preventDefault() }, ...top, waysBack(keptSeats().filter(s => s.playing), backTo), keptGame(), keptDraftBox(), firstGame(),
     h('div.rules', {}, h('div.fields', {}, cards, h('label', {}, 'Format ', format)), inWords),
     h('div.decks', {}, deckFields),
     h('div.fields', {},
@@ -355,13 +362,22 @@ function keptGame() {
     go.disabled = true
     go.textContent = 'Loading cards…'
     try {
-      await play(record.setup, game.pack, game.guest, game.record, game.lessons)
+      await resume(game)
     } catch (e) {
-      console.warn('The game does not go on:', e)
-      problem.textContent = e.refused ? 'This game was played with another version of the rules, so it can\'t go on with this one.' : e.message
+      problem.textContent = e.message
       go.textContent = 'Go on'
       go.disabled = false
     }
+  }
+}
+
+/** Goes on with a game as the browser keeps it. */
+async function resume({ pack, guest, record, lessons, rival }) {
+  try {
+    await play(JSON.parse(record).setup, pack, guest, record, lessons, null, rival)
+  } catch (e) {
+    console.warn('The game does not go on:', e)
+    throw e.refused ? new Error('This game was played with another version of the rules, so it can\'t go on with this one.') : e
   }
 }
 
@@ -370,8 +386,9 @@ function keptGame() {
  * guest: the id of the player from outside the engine who plays instead of the bots, if any.
  * lessons: for a game that explains itself, what the player has read already, see guide.js.
  * deal(seed): gives the setup of another game like this one, if it should not have the same decks.
+ * rival: for a game after a draft, {draft, seat}: which draft, and the seat there of the bot, to note who won.
  */
-async function play(setup, pack, guest, record = null, lessons = null, deal = null) {
+async function play(setup, pack, guest, record = null, lessons = null, deal = null, rival = null) {
   const { seats, seed } = setup
   const guests = {}
   const before = root.firstElementChild
@@ -408,10 +425,12 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
   const rules = guide ? { ...settings, ...usual, fullControl: false } : settings
   /** Keeps the game in the browser for as long as the player can go on with it. */
   const keep = ({ state: { view, revision }, match, game, watching }) => {
-    if (match ? match.result : view.result || (view.players[0].lost && !watching)) return save('game', null)
+    const result = match ? match.result : view.result
+    if (result && rival) noteRival(rival, result)
+    if (result || (!match && view.players[0].lost && !watching)) return save('game', null)
     if (kept === revision) return
     kept = revision
-    save('game', { pack, guest, at: Date.now(), record: game.record(), ...(guide && { lessons: [...guide.seen] }) })
+    save('game', { pack, guest, at: Date.now(), record: game.record(), ...(guide && { lessons: [...guide.seen] }), ...(rival && { rival }) })
   }
   const end = () => {
     table.close()
@@ -423,9 +442,11 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
     looks,
     guide,
     onSettings: guide ? undefined : saveSettings,
+    ...(rival && { next: 'Back to the draft' }),
     onLeave() {
       end()
-      startScreen()
+      if (rival) draftScreen(rival.draft)
+      else startScreen()
     },
     async onAgain() {
       end()
@@ -433,7 +454,7 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
         // The setup of a kept game has it among the numbers of its format.
         const next = { format: setup.format, best_of: setup.best_of, seats, first_player: setup.first_player ?? setup.config?.first_player }
         const again = deal ? await deal(byChance()) : { ...next, seed: guide ? goodStart(engine, next) : byChance() }
-        await play(again, pack, guest, null, guide && [...guide.seen], deal)
+        await play(again, pack, guest, null, guide && [...guide.seen], deal, rival)
       } catch (e) {
         await startScreen()
         const problem = root.querySelector('form > .problem')
@@ -459,6 +480,143 @@ function saveRecord(view, record, name) {
   const url = URL.createObjectURL(new Blob([record], { type: 'application/json' }))
   h('a', { href: url, download: `game-${name}.json` }).click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// ---- Drafting ----
+
+/** What can be drafted: [{pack, set, name}]. */
+const draftSets = () => Object.entries(packs).flatMap(([pack, p]) => Object.entries(p.sets ?? {}).map(([set, { name }]) => ({ pack, set, name })))
+
+/** The draft that the browser keeps: {pack, set, at} and what `Drafting.keep` gives, or null. */
+function keptDraft() {
+  const draft = saved('draft')
+  return draft?.record && packs[draft.pack]?.sets?.[draft.set] ? draft : null
+}
+
+/** Remembers how a match against a bot of the kept draft ended. The last one counts. */
+function noteRival({ draft: id, seat }, { won }) {
+  const draft = keptDraft()
+  // The player can have begun another draft meanwhile.
+  if (draft?.id === id) save('draft', { ...draft, games: { ...draft.games, [seat]: won === undefined ? 'drawn' : won === 0 ? 'won' : 'lost' } })
+}
+
+/** Asks before the kept draft is lost. Resolves to whether nothing is in the way. */
+const mayDrop = async (title, label) => !keptDraft() || Boolean(await ask(title, 'The one that you have is gone then, with its cards and decks.', [[label, true]]))
+
+/** The kept draft, with a button to go on, or null. */
+function keptDraftBox(...buttons) {
+  const kept = keptDraft()
+  if (!kept) return null
+  const problem = h('p.problem', { role: 'alert' })
+  const go = h('button.main', { type: 'button', onclick: goOn }, 'Go on')
+  const when = new Date(kept.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+  return h('section.kept', { 'aria-label': 'Your last draft' },
+    h('p', {}, h('strong', {}, `Your draft of ${packs[kept.pack].sets[kept.set].name}`), ` from ${when} is still here. A new draft takes its place.`),
+    problem, h('div.buttons', {}, go, buttons))
+
+  async function goOn() {
+    problem.textContent = ''
+    go.disabled = true
+    go.textContent = 'Loading cards…'
+    try {
+      await openDraft(kept)
+    } catch (e) {
+      console.warn('The draft does not go on:', e)
+      problem.textContent = e.message
+      go.textContent = 'Go on'
+      go.disabled = false
+    }
+  }
+}
+
+/** goOn: the id of a draft to show at once, if it is the one that is kept. */
+async function draftScreen(goOn = null) {
+  if (!await loaded('draft')) return
+  const kept = keptDraft()
+  if (goOn && kept?.id === goOn) return openDraft(kept).catch(e => { console.warn('The draft does not go on:', e); return draftScreen() })
+  const sets = draftSets()
+  const last = saved('draft-start') ?? {}
+  const problem = h('p.problem', { role: 'alert' })
+  const pick = (name, options, selected) => h('select', { name }, options.map(([value, label]) => h('option', { value, selected: String(value) === String(selected) }, label)))
+  const set = pick('set', sets.map((s, i) => [i, s.name]), sets.findIndex(s => s.set === last.set))
+  const bots = pick('bots', [7, 6, 5, 4, 3, 2, 1].map(n => [n, n]), last.bots ?? 7)
+  const name = h('input', { name: 'name', value: last.name ?? saved('start')?.name ?? 'Player', size: 10, maxLength: 30 })
+  const start = h('button.main', { type: 'button', onclick: begin }, 'Start the draft')
+  const box = keptDraftBox(h('button.quiet', { type: 'button', onclick: remove }, 'Delete it'))
+  root.replaceChildren(h('div.start', {}, h('h1', {}, 'OpenMagic Stack'), modes('draft'),
+    h('p', {}, 'Everybody opens a pack of cards, takes one and passes the rest on, until all cards are taken. After three packs you build a deck of 40 cards out of yours, and play against the bots with what they took.'),
+    box,
+    h('div.fields', {}, h('label', {}, 'Cards from ', set), h('label', {}, 'Bots at the table ', bots), h('label', {}, 'Your name ', name)),
+    problem, start, credits(packs[sets[0].pack])))
+
+  async function remove() {
+    if (!await mayDrop('Delete your draft?', 'Delete it')) return
+    save('draft', null)
+    box.remove()
+  }
+
+  async function begin() {
+    if (!await mayDrop('Begin a new draft?', 'New draft')) return
+    problem.textContent = ''
+    start.disabled = true
+    start.textContent = 'Loading cards…'
+    try {
+      const { pack, set: code } = sets[set.value]
+      const called = name.value.trim() || 'Player'
+      save('draft-start', { set: code, bots: Number(bots.value), name: called })
+      const names = [called, ...Array.from({ length: Number(bots.value) }, (_, i) => `Bot ${i + 1}`)]
+      await openDraft({ pack, set: code }, names)
+    } catch (e) {
+      console.warn('The draft does not begin:', e)
+      problem.textContent = e.message
+      start.disabled = false
+      start.textContent = 'Start the draft'
+    }
+  }
+}
+
+/** Goes on with a kept draft, or begins one for these names. */
+async function openDraft({ pack: id, set, ...kept }, names) {
+  const pack = packs[id]
+  const text = await pack.sets[set].load()
+  const { drafting, looks } = await withCards(pack, () => ({
+    drafting: new Drafting(engine, kept.record ? { kept } : { set: text, names, seed: byChance() }),
+    looks: findLooks(pack),
+  }))
+  const keep = () => save('draft', { pack: id, set, at: Date.now(), ...drafting.keep() })
+  /** The match of this draft that the player has not finished, or null. */
+  const running = () => {
+    const game = saved('game')
+    return game?.rival?.draft === drafting.id && packs[game.pack] ? game : null
+  }
+  keep()
+  const page = new DraftPage(root, {
+    drafting, title: pack.sets[set].name, cardOf: looks.named, explain, pictures: looks.pictures,
+    onChange: keep,
+    onLeave: () => draftScreen(),
+    onNew: async () => {
+      if (!await mayDrop('Begin a new draft?', 'New draft')) return
+      save('draft', null)
+      draftScreen()
+    },
+    running: () => running()?.rival.seat ?? null,
+    onGoOn: () => resume(running()),
+    onPlay: async seat => play(
+      await withCards(pack, () => drafting.setup(seat, { seed: byChance(), best_of: drafting.best_of, bot: JSON.parse(engine.bots())[0] })), id, undefined, null, null, null, { draft: drafting.id, seat }),
+  })
+  if (pack.pictures) loadSet(JSON.parse(text), looks.pictures, () => page.drawSoon())
+}
+
+/** Finds the pictures of a whole set, those of the cards that are on the page first. */
+async function loadSet({ code, sheets }, pictures, tell) {
+  const all = Object.values(sheets).flat()
+  const wanted = set => all.filter(name => !pictures.has(name)).map(name => ({ key: pictureKey({ name }), name, ...(set && { set }) }))
+  try {
+    // Some cards in the packs are not from the set itself.
+    for (const set of [code, null]) await loadPictures({ cards: wanted(set), tokens: [] }, pictures, tell)
+  } catch (e) {
+    console.warn('Not all card pictures:', e)
+  }
 }
 
 // ---- Playing with others ----

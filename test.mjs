@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
+import { addLands, curve, Drafting, symbolsIn } from './draft.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
 import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, modesIn, objectOf, onwards, placeOf, shift, steps, Table } from './game.js'
 import { foretold } from './foresight.js'
@@ -1463,4 +1464,59 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
 }
 
 assert(fought.attack > 10 && fought.block > 10, json(fought))
+// A whole draft with each set, and a best of three with the decks.
+engine.useCards(await packs.real.load())
+engine.useFormats(...await packs.real.formats())
+for (const [code, { load }] of Object.entries(packs.real.sets)) {
+  const cardOf = name => JSON.parse(engine.card(name))
+  const text = await load()
+  let draft = new Drafting(engine, { set: text, names: ['Ann', 'Bot 1', 'Bot 2', 'Bot 3'], seed: '18446744073709551615' })
+  const size = draft.state.pack.length
+  for (let taken = 0; draft.state.stage === 'picking'; taken++) {
+    assert.equal(draft.state.pool.length, taken)
+    const card = taken % 5 ? draft.advice : 0
+    const { name } = draft.state.pack[card]
+    draft.pick(card)
+    assert.equal(draft.state.pool.at(-1).name, name)
+    assert.throws(() => draft.pick(99), Error)
+    // The page is loaded again in the middle.
+    if (taken === size + 3) draft = new Drafting(engine, { kept: JSON.parse(json(draft.keep())) })
+  }
+  assert.equal(draft.state.pool.length, 3 * size)
+  const side = draft.building(cardOf)
+  const all = side.size('sideboard')
+  assert.equal(side.size('main'), 0)
+  assert(!addLands(side, cardOf), 'there is nothing that needs lands')
+  for (const [name, n] of side.deck.sideboard.filter(([name]) => cardOf(name).cost?.includes('G')).slice(0, 9)) for (let i = 0; i < n; i++) side.move(name, 'sideboard')
+  assert(addLands(side, cardOf) && addLands(side, cardOf))
+  assert.equal(side.size('main'), 40)
+  assert(side.now.main.get('Forest') > 8)
+  const taken = [...side.now.main].reduce((n, [name, m]) => n + (side.free.includes(name) ? 0 : m), 0)
+  assert.equal(taken + side.size('sideboard'), all)
+  assert.equal(curve(side.deck.main, cardOf).reduce((a, b) => a + b), taken)
+  assert(symbolsIn([['Forest', 9]], cardOf).G === 0)
+  assert.throws(() => draft.play({ main: [['Forest', 39]] }), /40/)
+  draft.take(side, draft.suggestion)
+  assert.equal(side.size('main'), 40)
+  // A deck that is not ready yet is kept, too.
+  side.move(side.deck.main[0][0], 'main')
+  draft.unfinished = side.deck
+  const { id } = draft
+  draft = new Drafting(engine, { kept: JSON.parse(json(draft.keep())) })
+  assert.equal(draft.id, id)
+  assert.deepEqual(draft.building(cardOf).deck, side.deck)
+  draft.take(side, draft.suggestion)
+  draft.play(side.deck)
+  assert.equal(draft.unfinished, null)
+  assert.equal(draft.state.stage, 'done')
+  assert.deepEqual(draft.building(cardOf).now.main, side.now.main)
+  draft.games[2] = 'won'
+  draft = new Drafting(engine, { kept: JSON.parse(json(draft.keep())) })
+  assert.deepEqual(draft.others.map(o => o.result), [undefined, 'won', undefined], code)
+  const setup = draft.setup(2, { seed: '7', bot: 'rules', best_of: 3 })
+  const match = new Table(engine, { ...setup, seats: setup.seats.map(s => ({ ...s, bot: 'rules' })) }, { ...defaults, delay: 0 }, () => {})
+  await match.run()
+  while (!match.match.result) await match.nextGame()
+}
+
 console.log(`ok: ${asked} choices, ${fought.attack} attacks and ${fought.block} blocks`)
