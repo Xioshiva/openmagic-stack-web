@@ -228,7 +228,7 @@ export class View {
         return this.root.querySelector('.switch')?.click()
       }
       // Whoever plays with the mouse means the main button, also after clicking a card.
-      const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
+      const busy = this.mouse ? 'input, select, textarea, .menu' : 'button, input, select, textarea, summary'
       // Nor does the key that goes on all the time start another game.
       if (e.key !== ' ' || e.target.closest?.(busy) || this.table?.ending) return
       e.preventDefault()
