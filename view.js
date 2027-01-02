@@ -62,8 +62,8 @@ function colorClass(card) {
   return colors.length === 1 ? colorNames[colors[0]] : colors.length ? 'gold' : 'grey'
 }
 
-/** The same for a definition, which has only its cost in most cases. */
-const printedColor = ({ types = [], subtypes = [], cost, colors = [...new Set(cost?.match(/[WUBRG]/g))] }) => colorClass({ now: { types, subtypes, colors } })
+/** The same for a definition, which has only its cost in most cases, and null for the colors. */
+export const printedColor = ({ types = [], subtypes = [], cost, colors }) => colorClass({ now: { types, subtypes, colors: colors ?? [...new Set(cost?.match(/[WUBRG]/g))] } })
 
 function typeLine(card) {
   const { supertypes, types, subtypes } = card.now
