@@ -438,13 +438,31 @@ await withCards(packs.real, async () => {
     return table
   }
   const two = await start('Ben')
-  assert.equal(two.ending, null)
+  assert.deepEqual([two.ending, two.after], [null, null])
+  two.nextCard(0)
+  assert.equal(two.after, null)
   await two.concede()
   assert.deepEqual(two.ending, {
     head: 'The game is over', title: 'Ben wins', why: 'You gave up before the first turn.', over: true,
     players: [{ seat: 0, name: 'Ann', life: 20, lost: true, words: 'gave up before the first turn' }, { seat: 1, name: 'Ben', life: 20, lost: false, words: 'won' }],
   })
   assert(two.log.includes('Ann gave up'))
+
+  // Then they look at what nobody played: the next cards, and the hand of the bot.
+  const forest = two.state.view.hand[0].card
+  const [mine, bots] = two.after
+  assert.deepEqual(mine, { seat: 0, name: 'Ann', mine: true, bot: false, shown: false, hand: null, next: [], left: 53 })
+  assert.deepEqual(bots, { ...mine, seat: 1, name: 'Ben', mine: false, bot: true })
+  two.nextCard(0)
+  two.nextCard(0)
+  assert.deepEqual(two.after, [{ ...mine, next: [forest, forest], left: 51 }, bots])
+  two.showHand(1)
+  two.nextCard(1)
+  two.showHand(0)
+  assert.deepEqual(two.after[1], { ...bots, shown: true, hand: Array(7).fill(forest), next: [forest], left: 52 })
+  assert.deepEqual([two.after[0].hand.length, two.log.slice(-2)], [7, ['Ben shows their hand', 'Ann shows their hand']])
+  for (let i = 0; i < 60; i++) two.nextCard(0)
+  assert.deepEqual([two.after[0].next.length, two.after[0].left, two.ending.title], [53, 0, 'Ben wins'])
   assert.equal(new Guide().lesson(two).title, 'You gave up this game')
 
   const four = await start('Ben', 'Cat')
@@ -477,6 +495,31 @@ await withCards(packs.real, async () => {
   assert(land().tapped && table.state.view.step === step && table.state.can_take_back)
   await table.takeBack()
   assert(!land().tapped && table.state.view.step === step && option('tap_for_mana'))
+  // Nothing has to be paid for, and nobody casts anything.
+  assert.equal(await table.payment(option('pass')), null)
+  assert.equal(await table.payment(), null)
+}
+
+// What the engine says that it would tap is what it taps.
+{
+  const seats = [{ name: 'Ann', deck: { main: [['Mountain', 20], ['Shock', 20]] } }, { name: 'Bot', deck: { main: [['Forest', 40]] }, bot: 'rules' }]
+  const table = new Table(engine, { format: 'open', seed: 5, first_player: 0, seats }, { ...defaults, delay: 0 }, () => {})
+  await table.run()
+  for (let i = 0; i < 100; i++) {
+    const { options } = table.state.decision
+    const cast = options.find(o => o.choice.cast)
+    if (cast) {
+      const { objects, cost, life } = await table.payment(cast)
+      assert.deepEqual([objects.length, cost, life], [1, '{R}', 0])
+      await table.choose(cast)
+      assert.deepEqual((await table.payment()).objects, objects)
+      while (kindOf(table.state.decision)[0] !== 'priority') await table.choose(table.state.decision.options[0])
+      assert(table.state.view.battlefield.find(c => c.id === objects[0]).tapped)
+      break
+    }
+    assert(i < 99, 'nothing to cast')
+    await table.choose(options.find(o => o.choice.play_land || o.choice === 'keep') ?? options[0])
+  }
 }
 
 // The words of each mode, out of the text of a card or of one of its abilities.

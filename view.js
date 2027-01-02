@@ -61,6 +61,9 @@ function colorClass(card) {
   return colors.length === 1 ? colorNames[colors[0]] : colors.length ? 'gold' : 'grey'
 }
 
+/** The same for a definition, which has only its cost in most cases. */
+const printedColor = ({ types = [], subtypes = [], cost, colors = [...new Set(cost?.match(/[WUBRG]/g))] }) => colorClass({ now: { types, subtypes, colors } })
+
 function typeLine(card) {
   const { supertypes, types, subtypes } = card.now
   const left = [...supertypes, ...types].map(title).join(' ')
@@ -188,10 +191,16 @@ export class View {
     this.panelOpen = false
     this.inFront = null
     this.lives = []
+    /** How many cards of `afterGame` showed when the page was drawn last, and which. */
+    this.unfolded = 0
+    this.loose = []
     /** How large the cards of each player are, see `fitLarge`. */
     this.sizes = new Map()
     this.mouse = false
     this.dragged = false
+    /** The option that the player points at, and what the engine said would pay for each, see `markPayment`. */
+    this.considered = null
+    this.payments = new WeakMap()
     this.redrawArrows = () => this.drawArrows()
     this.onResize = () => {
       if (!this.table) return
@@ -236,7 +245,7 @@ export class View {
       const last = this.lastClick
       const byKey = !e.clientX && !e.clientY
       const again = last && e.timeStamp - last.timeStamp < 350 && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < 6
-      if (again && !byKey && e.target.closest('.board, .phases, .window:not(.side), .stack')) e.stopPropagation()
+      if (again && !byKey && e.target.closest('.board, .phases, .window:not(.side), .stack') && !e.target.closest('[data-key^=draw]')) e.stopPropagation()
       else this.lastClick = e
     }
     root.addEventListener('click', this.onClick, true)
@@ -357,6 +366,40 @@ export class View {
     return this.state.view.casting.find(c => c.object === object && c.way === way)
   }
 
+  /** The usual way to cast a card, out of its options. */
+  castOf(options) {
+    const ways = options?.filter(o => this.way(o)) ?? []
+    return ways.find(o => !this.unusual(o)) ?? ways[0] ?? null
+  }
+
+  /** The option that the player points at or holds, or null. What pays for it is marked. */
+  consider(option) {
+    if (option === this.considered) return
+    this.considered = option
+    this.markPayment()
+  }
+
+  /** What the page listens to on a card, so that it shows what would pay for it. */
+  payable(options) {
+    const option = this.castOf(options)
+    if (!option) return {}
+    const leave = () => { if (!this.dragged && !this.menu && !document.querySelector('dialog[open]')) this.consider(null) }
+    return { onpointerenter: () => { if (!this.menu) this.consider(option) }, onpointerleave: leave, onblur: leave }
+  }
+
+  /** Marks what the engine taps for the option that the player considers, or for what they are casting. */
+  async markPayment() {
+    const { table, state, considered } = this
+    const now = this.marking = {}
+    const wanted = table.settings.autoPay && table.myTurnToChoose && (considered || state.view.announcing)
+    // The page is often drawn several times for one question.
+    const about = considered ?? state
+    if (wanted && !this.payments.has(about)) this.payments.set(about, table.payment(considered))
+    const used = new Set(wanted ? (await this.payments.get(about))?.objects : [])
+    if (now !== this.marking) return
+    for (const el of this.root.querySelectorAll('.field .card')) el.classList.toggle('pays', used.has(Number(el.dataset.id)))
+  }
+
   /** Whether an option uses only a part of a card or has a special price, so nobody should pick it by accident. */
   unusual(option) {
     const way = this.way(option)
@@ -378,8 +421,13 @@ export class View {
   /** Uses a card, which also closes the pile that the player was looking through. */
   async use(option) {
     const question = this.commanderAsk(option)
-    // The game can go on behind the question, for example without a connection.
-    if (question && !(await ask(...question, [['Cast', true]], true) && this.state.decision?.options.includes(option))) return
+    if (question) {
+      this.consider(option)
+      const yes = await ask(...question, [['Cast', true]], true)
+      this.consider(null)
+      // The game can go on behind the question, for example without a connection.
+      if (!yes || !this.state.decision?.options.includes(option)) return
+    }
     this.open = null
     if (this.table.fightAsked) this.table.toggleFight(option)
     else this.table.choose(option)
@@ -398,7 +446,7 @@ export class View {
       options.map(o => {
         const point = on => () => aims?.get(o)?.classList.toggle('pointed', on)
         return h('button', {
-          role: 'menuitem', onclick: () => use(o), onmouseenter: e => e.target.focus(), onfocus: point(true), onblur: point(false),
+          role: 'menuitem', onclick: () => use(o), onmouseenter: e => e.target.focus(), onfocus: () => { point(true)(); this.consider(['cast', 'cast_as', 'activate', 'special'].includes(choiceOf(o)[0]) ? o : null) }, onblur: point(false),
         }, symbols(o === planned ? `Take back: ${this.label(o)}` : this.label(o)))
       }))
     document.body.append(this.menu)
@@ -431,6 +479,7 @@ export class View {
   }
 
   closeMenu() {
+    if (this.menu) this.consider(null)
     this.menu?.remove()
     this.menu = null
     this.aiming?.abort()
@@ -720,6 +769,8 @@ export class View {
     const across = this.root.querySelector('.others')?.scrollLeft ?? 0
     const inHand = this.root.querySelector('.hand')?.scrollLeft ?? 0
     const inSide = this.root.querySelector('.side .both')?.scrollTop ?? 0
+    const inEnd = ['.end', '.after'].map(at => this.root.querySelector(at)?.scrollTop ?? 0)
+    const unfolded = table.after?.reduce((n, { hand, next }) => n + next.length + (hand ? 1 : 0), 0) ?? 0
     if (this.game !== table.match?.game) {
       // Another game of a match: nothing of the last one counts any more.
       Object.assign(this, { game: table.match?.game, newsRead: null, open: null, previewId: null, turn: null, lives: [], logFollows: true })
@@ -758,6 +809,8 @@ export class View {
     if (focus) this.root.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true })
     if (key) this.root.querySelector(`[data-key="${key}"]`)?.focus({ preventScroll: true })
     this.showPreview(this.previewId)
+    if (!this.state.decision?.options.includes(this.considered)) this.considered = null
+    this.markPayment()
     // More than three opponents may not fit next to each other. Whoever's turn it is comes into view then.
     row.scrollLeft = across
     const active = this.turn !== view.turn && row.querySelector('.active')
@@ -767,6 +820,16 @@ export class View {
     this.fit()
     this.root.querySelector('.hand').scrollLeft = inHand
     if (this.side) this.root.querySelector('.side .both').scrollTop = inSide
+    const later = this.root.querySelector('.after')
+    if (later) {
+      // On a low screen, it is the whole window that scrolls.
+      for (const [i, el] of [later.parentNode, later].entries()) el.scrollTop = inEnd[i]
+      // What is new among them has to be seen.
+      const fresh = unfolded > this.unfolded && [...later.querySelectorAll('.card')].find((el, i) => el.dataset.id !== this.loose[i])
+      if (fresh) fresh.scrollIntoView({ block: 'nearest' })
+      this.loose = [...later.querySelectorAll('.card')].map(el => el.dataset.id)
+    }
+    this.unfolded = unfolded
     this.drawArrows()
     for (const at of this.guide?.now?.at ?? []) for (const el of this.root.querySelectorAll(at)) el.classList.add('look-here')
     this.onDraw?.()
@@ -995,7 +1058,7 @@ export class View {
     const single = closed || (label === 'Command' && count === 1)
     const el = h(`button.pile-zone${cards.some(c => this.canUse(c.id)) ? '.can-act' : ''}`, {
       title: closed ? 'Use the top card' : `Look at ${label.toLowerCase()}`, disabled: !count, 'data-id': single ? top.id : '',
-      onmouseenter,
+      onmouseenter, ...(single && this.payable(this.byObject.get(top.id))),
       onclick: () => {
         if (single && clickable) return this.pick(this.byObject.get(top.id), el)
         this.open = { seat, label }
@@ -1078,9 +1141,14 @@ export class View {
         this.showPreview(card.id)
         if (options) this.pick(options, el, true)
       },
+      ...this.payable(options),
       onpointerdown: e => { this.dragged = false; if (card.zone === 'hand' && options) this.drag(e, el, options) },
       onmouseenter: e => this.lookAt(e, card.id),
-      onfocus: () => this.showPreview(card.id),
+      onfocus: () => {
+        this.showPreview(card.id)
+        // With a mouse, a card has the focus long after the player has left it.
+        if (!this.mouse) this.consider(this.castOf(options))
+      },
     },
     picture ? [h('span.under', {}, card.now.name), this.image(picture)] : [
       h('span.title', {}, h('span', {}, this.shownName(card)), h('span.cost', {}, symbols(card.mana_cost))),
@@ -1093,6 +1161,21 @@ export class View {
     onTable && card.damage ? h('span.hurt', { title: `${card.damage} damage` }, card.damage, h('span', {}, ' damage')) : null,
     (onTable || !picture) && stats(card) ? h(`b.stats${onTable && this.changed(card) ? '.changed' : ''}`, {}, stats(card)) : null)
     return el
+  }
+
+  /** A card that is in no zone of the view, from its number: what it looks like, without anything to do. */
+  looseCard(number) {
+    const own = this.definition(number)
+    const picture = this.looks.pictures.get(pictureKey(own))
+    const id = `name:${own.name}`
+    return h(`button.card.${picture ? 'pic' : printedColor(own)}`, {
+      'data-id': id, 'aria-label': own.name, onmouseenter: e => this.lookAt(e, id), onfocus: () => this.showPreview(id),
+    }, picture ? [h('span.under', {}, own.name), this.image(picture)] : [
+      h('span.title', {}, h('span', {}, own.name), h('span.cost', {}, symbols(own.cost))),
+      h('span.type', {}, [...own.types, ...own.subtypes ?? []].map(title).join(' ')),
+      h('span.text', {}, symbols(own.text)),
+      own.types.includes('creature') ? h('b.stats', {}, `${own.power}/${own.toughness}`) : null,
+    ])
   }
 
   /** What a click on this card of the hand does while the player chooses some for the bottom of their library, if anything. */
@@ -1118,6 +1201,7 @@ export class View {
       if (!this.dragged) return
       el.classList.remove('dragging')
       el.style.translate = ''
+      this.consider(null)
       // The click event of this drag comes right after this.
       setTimeout(() => { this.dragged = false })
       if (e.type === 'pointerup' && el.isConnected && e.clientY < el.closest('.hand').getBoundingClientRect().top) this.pick(options, el)
@@ -1164,10 +1248,8 @@ export class View {
       const shown = this.shown?.id === id ? this.shown : { picture: this.looks.pictures.get(String(id).replace(/^name:/, '')) }
       const { words, picture } = shown
       const named = picture || words || item ? null : this.named(id)
-      // Most cards have the colours of their cost.
-      const colors = named?.colors ?? [...new Set(named?.cost?.match(/[WUBRG]/g))]
       this.preview.replaceChildren(...[
-        named ? h(`div.big.${colors.length > 1 ? 'gold' : colorNames[colors[0]] ?? 'grey'}`, {},
+        named ? h(`div.big.${printedColor(named)}`, {},
           h('div.title', {}, h('strong', {}, named.name), h('span.cost', {}, symbols(named.cost))),
           h('div.type', {}, typeLine({ now: named })), h('p', {}, symbols(named.text)),
           h('b.stats', {}, named.types.includes('creature') ? `${named.power}/${named.toughness}` : '')) : null,
@@ -1399,7 +1481,10 @@ export class View {
     if (match) turn.prepend(`Game ${match.game}, ${match.wins[view.viewer]} to ${match.wins[1 - view.viewer]}. `)
     const text = message => h('p', { role: 'status' }, turn, symbols(this.say(message)))
     const { ending } = table
-    if (ending?.over) return h('div.prompt.over', {}, text(`${ending.title.replace(/!$/, '')}${/!$/.test(ending.title) ? '!' : '.'}`), h('div.buttons', {}, this.nextButtons()))
+    if (ending?.over) {
+      const back = table.after && this.endRead && h('button.quiet', { onclick: () => { this.endRead = null; this.draw(table) }, 'data-key': 'look' }, 'Hands and next cards')
+      return h('div.prompt.over', {}, text(`${ending.title.replace(/!$/, '')}${/!$/.test(ending.title) ? '!' : '.'}`), h('div.buttons', {}, this.nextButtons(), back))
+    }
     if (table.hit) return h('div.prompt.asking.hit', {}, text(table.hit), h('div.buttons', {}, h('button.main', { onclick: () => table.goOn(), 'data-key': 'go on' }, 'Go on')))
     const { settings } = table
     const full = settings.fullControl ? '.full' : ''
@@ -1476,7 +1561,27 @@ export class View {
       h('p.result', {}, title), h('p', {}, why),
       h('ul', {}, players.map(({ seat, name, life, lost, words, wins }) => h(`li${lost ? '.lost' : ''}`, {},
         h(`strong.p${seat}`, {}, name), h('span', {}, wins === undefined || next ? `${life} life` : games(wins)), h('span', {}, words)))),
+      over ? this.afterGame() : null,
       h('div.buttons', {}, over || !this.table.online ? this.nextButtons() : null, look))
+  }
+
+  /** Once the game is over: what the players had in hand, and what they would have drawn. */
+  afterGame() {
+    const { table } = this
+    const { after } = table
+    if (!after) return null
+    const button = (label, key, seat, more) => h('button', { 'data-key': `${key} ${seat}`, onclick: () => (key === 'draw' ? table.nextCard(seat) : table.showHand(seat)), ...more }, label)
+    const draw = ({ seat, name, mine, left }) => button(mine ? 'Draw a card' : `Draw for ${name}`, 'draw', seat, { disabled: !left, title: `Shows what would have come next. ${left} ${left === 1 ? 'card is' : 'cards are'} left` })
+    const reveal = ({ seat, name, mine, shown }) => !shown && button(mine ? 'Reveal my hand' : `Show ${name}'s hand`, 'reveal', seat, mine && { title: 'Then everybody at the table can see your hand, and the cards that you draw here' })
+    const row = (label, cards) => [h('h3', {}, label), cards.length ? h('div.cards', {}, cards.map(c => this.looseCard(c))) : h('p.small', {}, 'Nothing.')]
+    return [
+      // Above the cards, so that they stay where they are.
+      h('div.buttons.draws', {}, after.filter(a => a.mine || a.bot).sort((a, b) => b.mine - a.mine).flatMap(a => [a.mine || a.shown ? draw(a) : null, reveal(a)])),
+      h('div.after', {}, after.flatMap(({ name, mine, hand, next }) => [
+        ...hand ? row(mine ? 'Your hand, for everybody to see' : `${name}'s hand`, hand) : [],
+        ...next.length ? row(mine ? 'You would have drawn' : `${name} would have drawn`, next) : [],
+      ])),
+    ]
   }
 
   /** A mulligan ends when the player says so, and not with a click on a card. */

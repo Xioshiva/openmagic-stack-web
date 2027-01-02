@@ -99,14 +99,17 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Sounds** under Options are short signs that it is your turn, that somebody attacks, or that you lose life.
 - With **Full control** on (key F), the game asks you at every chance to act and passes nothing for you.
   Only **Pay mana for me** still works. It is off when a game starts.
-- The page taps your lands for what you cast. To choose one yourself, click it first: it is tapped at once, or asks
-  if it has several uses. **Take back** untaps it. Turn off **Pay mana for me** to always choose yourself.
+- The page taps your lands for what you cast. Point at a card, or drag it, to see in green which ones. To choose one
+  yourself, click it first: it is tapped at once, or asks if it has several uses. **Take back** untaps it. Turn off
+  **Pay mana for me** to always choose yourself.
 - A commander leaves the command zone only after a question, which also names its price.
 - The browser keeps your game against bots after each choice. When you open the page again, the start screen
   offers to **Go on**. It also remembers what you chose there. A game can only go on with the version of the
   rules that it began with.
 - **Concede** asks first. After a game, the page says who won, why, and how everybody else ended. **Play again** starts
   another game with the same decks.
+- After a game, **Draw a card** shows what you would have drawn next, as often as you like, and **Show Bot's hand** what a bot
+  held back. With others online, **Reveal my hand** lets everybody look at your hand and at the cards that you draw there.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 

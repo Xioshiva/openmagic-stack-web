@@ -12,9 +12,9 @@ const wait = ms => new Promise(done => setTimeout(done, ms))
 /** What an error says, as the beginning of a sentence. */
 export const sentence = e => `${e.message[0]?.toUpperCase() ?? ''}${e.message.slice(1).replace(/\.$/, '')}`
 
-/** The numbers of all cards in a view. */
-export function cardsIn(view) {
-  const found = new Set()
+/** The numbers of all cards in an update. */
+export function cardsIn({ view, after = [] }) {
+  const found = new Set(after.flatMap(({ hand = [], next = [] }) => [...hand, ...next]))
   const look = value => {
     if (typeof value !== 'object' || value === null) return
     for (const [key, v] of Object.entries(value)) {
@@ -111,13 +111,14 @@ export class OnlineTable extends AnyTable {
     if (update.missed) this.log.push('Some lines are missing here.')
     if (update.undone) this.log.push('The server went back to a moment before this. The game goes on from there.')
     this.hear(update.events, update.seat, update.names)
+    this.hearShown(update, this.newest)
     this.newest = update
     this.renewStops()
     if (this.learning) return
     this.learning = true
     while (this.state !== this.newest && !this.closed) {
       const next = this.newest
-      await Promise.race([this.learn(cardsIn(next.view)), wait(PATIENCE)]).catch(() => {})
+      await Promise.race([this.learn(cardsIn(next)), wait(PATIENCE)]).catch(() => {})
       if (next !== this.newest) continue
       this.state = next
       this.error = null
@@ -208,6 +209,37 @@ export class OnlineTable extends AnyTable {
     }
     this.busy = false
     if (!this.goOnQuietly()) this.changed()
+  }
+
+  /** See Table in game.js. A server that does not know this question is not asked again. */
+  async payment(option) {
+    const { revision, game } = this.state
+    if (this.noPayments) return null
+    try {
+      return (await this.online.request('payment', { revision, game, ...(option && { option: option.index }) }))?.payment ?? null
+    } catch (e) {
+      this.noPayments = e.code === 'bad_request'
+      return null
+    }
+  }
+
+  isBot(seat) {
+    return this.online.room.seats[seat]?.kind === 'bot'
+  }
+
+  /** See Table in game.js. */
+  nextCard(seat) {
+    return this.online.nextCard(seat).catch(e => this.tell(e))
+  }
+
+  showHand(seat) {
+    return this.online.showHand(seat).catch(e => this.tell(e))
+  }
+
+  /** Something went wrong that has nothing to do with a question. */
+  tell(e) {
+    this.log.push(`${sentence(e)}.`)
+    this.changed()
   }
 
   async takeBack() {
