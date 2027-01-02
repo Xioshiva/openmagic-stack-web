@@ -199,7 +199,7 @@ the server hands out instead.
 | `main.js` | Start screen, and connects the parts |
 | `online.js` | The connection to a game server. A copy, see below |
 | `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
-| `credits.js` | Whose work this is, below the start screens |
+| `credits.js` | Whose work this is, below the start screens, and whom a set names for the hints of its draft |
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
 | `seats.js` | Keeps the way back to rooms after the tab was closed |
 | `emotes.js` | The faces that players of an online game show each other |

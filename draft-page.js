@@ -1,5 +1,6 @@
 // The pages of a draft: taking cards, building the deck, and choosing whom to play against.
 // draft.js knows what is allowed, this file only draws it.
+import { adviceCredit } from './credits.js'
 import { addLands, curve, DECK, listOf } from './draft.js'
 import { ask, h, pictureKey, printedColor, symbols, termList } from './view.js'
 
@@ -18,6 +19,7 @@ const cards = n => `${n} ${n === 1 ? 'card' : 'cards'}`
 export class DraftPage {
   /**
    * drafting: see Drafting in draft.js. What it is asked to do may take a while. title: the name of the set.
+   * credit: whom the set names for what the bots advise, if it does.
    * cardOf(name): the engine's definition of a card. explain(text): what the words on it mean, as [{name, text}].
    * pictures: a Map from names to {url, artist}, which can still grow. Call `drawSoon` then.
    * onChange(): something to store. onPlay(seat): starts a match against this bot, and can throw.
@@ -151,7 +153,7 @@ export class DraftPage {
       h('div.scrolls', {},
         this.problem ? h('p.problem', { role: 'alert' }, this.problem) : null,
         h('div.pack', { role: 'group', 'aria-label': 'The cards in this pack' }, places.map(c => this.toTake(c))),
-        own),
+        own, adviceCredit(this.credit)),
       h('aside', {}, this.preview))
   }
 
@@ -261,7 +263,8 @@ export class DraftPage {
           h('button.quiet', { type: 'button', 'data-key': 'undo', disabled: !this.earlier.length, title: 'Takes back the last change of your deck', onclick: () => this.undo() }, 'Undo'),
           h('ol.curve', { 'aria-label': 'Your cards by cost' }, counts.map((n, i) => h('li', { title: `${cards(n)} for ${['0 or 1', 2, 3, 4, 5, '6 or more'][i]} mana` }, h('i', { style: `height:${Math.round(n / most * 30)}px` }), h('small', {}, ['0–1', 2, 3, 4, 5, '6+'][i]))))),
         h('p.problem', { role: 'alert' }, this.problem ?? ''),
-        h('div.both', {}, this.part('main', 'Your deck', size), this.part('sideboard', 'Not in it', side.size('sideboard')))),
+        h('div.both', {}, this.part('main', 'Your deck', size), this.part('sideboard', 'Not in it', side.size('sideboard'))),
+        adviceCredit(this.credit)),
       h('aside', {}, this.preview))
   }
 

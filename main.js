@@ -591,7 +591,7 @@ async function openDraft({ pack: id, set, ...kept }, names) {
   }
   keep()
   const page = new DraftPage(root, {
-    drafting, title: pack.sets[set].name, cardOf: looks.named, explain, pictures: looks.pictures,
+    drafting, title: pack.sets[set].name, credit: JSON.parse(text).credit, cardOf: looks.named, explain, pictures: looks.pictures,
     onChange: keep,
     onLeave: () => draftScreen(),
     onNew: async () => {
@@ -681,17 +681,17 @@ class RoomCards {
   }
 
   /**
-   * What a draft of this set needs: resolves to a function that gives the definition of a card by its name. The pictures come
-   * into `pictures` later, and tell() says when.
+   * What a draft of this set needs: resolves to {cardOf, credit}, see DraftPage. The pictures come into `pictures` later, and
+   * tell() says when.
    */
   async draft(set, pictures, tell) {
     await ready
     const [pack] = this.packs
     const { named } = await withCards(pack, () => findLooks(pack))
-    const text = await pack.sets?.[set]?.load()
-    if (text && pack.pictures) loadSet(JSON.parse(text), () => this.online.draft, pictures, tell)
+    const own = JSON.parse(await pack.sets?.[set]?.load() ?? 'null')
+    if (own && pack.pictures) loadSet(own, () => this.online.draft, pictures, tell)
     // The server can know cards that this page does not.
-    return name => named(name) ?? { name, types: [] }
+    return { cardOf: name => named(name) ?? { name, types: [] }, credit: own?.credit }
   }
 
   /** What the words on a card mean. */
