@@ -58,12 +58,12 @@ export function definitionOf(number, read) {
 
 /**
  * The words of each of `count` modes, from a text such as "When this enters: choose 1: draw 1; or gain 4 life. Flying."
- * Empty if they can't be told apart.
+ * Empty if they can't be told apart. Without a `count`, as many as there are.
  */
 export function modesIn(text, count) {
   const [, all] = /\bchooses? [^:]*: (.*)/is.exec(text ?? '') ?? []
   const parts = all?.split('; or ') ?? []
-  if (!count || parts.length !== count) return []
+  if (parts.length < 2 || parts.length !== (count ?? parts.length)) return []
   // After the last one, the text of the card can go on.
   parts.push(parts.pop().replace(/\.(\s.*)?$/s, ''))
   return parts.map(p => p.replace(/^./, c => c.toUpperCase()))

@@ -228,7 +228,7 @@ export class View {
         return this.root.querySelector('.switch')?.click()
       }
       // Whoever plays with the mouse means the main button, also after clicking a card.
-      const busy = this.mouse ? 'input, select, textarea, summary, .menu' : 'button, input, select, textarea, summary'
+      const busy = this.mouse ? 'input, select, textarea, .menu' : 'button, input, select, textarea, summary'
       // Nor does the key that goes on all the time start another game.
       if (e.key !== ' ' || e.target.closest?.(busy) || this.table?.ending) return
       e.preventDefault()
@@ -828,7 +828,7 @@ export class View {
     // What somebody else casts is worth a look, unless the player reads another card.
     const top = this.stackItems().at(-1)
     const reads = this.reading || this.root.querySelector('.card:hover, .pile-zone:hover, .item:hover') && performance.now() - this.lookedAt < 4000
-    if (top && top.id !== this.topItem && (top.draft ? this.wordsOf(top) : top.controller !== me && !reads)) this.previewId = top.id
+    if (top && top.id !== this.topItem && (top.draft ? this.wordsOf(top) : this.previewId === 'announcing' || (top.controller !== me && !reads))) this.previewId = top.id
     this.topItem = top?.id
 
     this.small = matchMedia(SMALL).matches
@@ -1323,6 +1323,7 @@ export class View {
         words ? h(`div.big.${shown.color}`, {}, h('div.title', {}, h('strong', {}, shown.name)), h('div.type', {}, 'Ability'), h('p', {}, symbols(words))) : null,
         item && (!words || item.targets.length) ? h('p', {}, h('strong', {}, item.name), ` ${this.aims(item)}`) : null,
         item && this.manner(item) ? h('p.small', {}, this.manner(item)) : null,
+        item && !words && this.chosenModes(item) ? h('p', {}, h('strong', {}, 'Chosen: '), symbols(this.chosenModes(item))) : null,
         item && (item.text ?? source?.text) && !picture && !words ? h('p.small', {}, symbols(item.text ?? source.text)) : null,
         item ? this.explained(words || (item.text ?? source?.text)) : null,
         picture || words || item || named ? null : h('p.hint', {}, 'Point at a card to read it here.'),
@@ -1400,14 +1401,20 @@ export class View {
   wordsOf(item) {
     if ((item.card ?? null) !== null) return ''
     const [kind] = this.state.decision ? kindOf(this.state.decision) : []
-    const modes = item.draft && kind !== 'choose_mode' ? item.modes.map(i => this.modeText(item, i)) : []
-    return modes.length && modes.every(Boolean) ? modes.map(m => m.replace(/\.?$/, '.')).join(' ') : item.own_text ?? ''
+    return (item.draft && kind === 'choose_mode' ? '' : this.chosenModes(item)) || (item.own_text ?? '')
+  }
+
+  /** The words of the modes that were chosen for something on the stack, or ''. */
+  chosenModes(item) {
+    const modes = (item.modes ?? []).map(i => this.modeText(item, i))
+    return modes.every(Boolean) ? modes.map(m => m.replace(/\.?$/, '.')).join(' ') : ''
   }
 
   /** What one mode of an announced spell or ability says, or ''. */
   modeText(item, index) {
-    const { modes } = item?.body ?? { modes: [] }
-    return modes[index]?.text || (modesIn(item?.own_text || item?.text, modes.length)[index] ?? '')
+    // Only what is being announced has a body.
+    const all = item?.body?.modes
+    return all?.[index]?.text || (modesIn(item?.own_text || item?.text, all?.length)[index] ?? '')
   }
 
   /** The picture of a spell, or of the permanent an ability comes from. */
@@ -1526,7 +1533,7 @@ export class View {
       const ability = s.triggered || (s.kind && s.kind !== 'spell')
       const source = this.find(s.source)
       const el = h(`${options ? 'button' : 'div'}.item${options ? '.can-act' : ''}${picture ? '.pic' : ''}${words ? `.words.${source ? colorClass(source) : 'grey'}` : ''}`, {
-        'data-id': s.id, title: [`${s.name} ${this.aims(s)}`, this.manner(s)].filter(Boolean).join('. '),
+        'data-id': s.id, title: [`${s.name} ${this.aims(s)}`, this.manner(s), this.chosenModes(s)].filter(Boolean).join('. '),
         onmouseenter: e => this.lookAt(e, s.id), ...(options && { onclick: () => this.pick(options, el) }),
       },
       picture ? [h('span.under', {}, s.name), this.image(picture)] : h('span', {}, s.name),
