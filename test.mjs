@@ -6,7 +6,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
-import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, objectOf, onwards, placeOf, shift, steps, Table } from './game.js'
+import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, modesIn, objectOf, onwards, placeOf, shift, steps, Table } from './game.js'
 import { few, gained, lost } from './gained.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
@@ -478,6 +478,12 @@ await withCards(packs.real, async () => {
   await table.takeBack()
   assert(!land().tapped && table.state.view.step === step && option('tap_for_mana'))
 }
+
+// The words of each mode, out of the text of a card or of one of its abilities.
+assert.deepEqual(modesIn('{1}, sacrifice this: choose 1: 2 damage to target creature; or draw 1, then discard 1.', 2), ['2 damage to target creature', 'Draw 1, then discard 1'])
+assert.deepEqual(modesIn('An opponent chooses 1: draw 3; or gain 4 life. This can\'t be copied.', 2), ['Draw 3', 'Gain 4 life'])
+assert.deepEqual(modesIn('Choose 1 to 2: (+ {3}) draw 1; or draw 2', 2), ['(+ {3}) draw 1', 'Draw 2'])
+for (const [text, count] of [['Draw 2.', 2], ['Choose 1: draw 1; or draw 2; or draw 3.', 2], ['', 2], [undefined, 0]]) assert.deepEqual(modesIn(text, count), [])
 
 // What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.
 {

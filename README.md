@@ -92,6 +92,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - At the beginning of your turn, the panel on the right lists what everybody did since your last one.
 - What a card has gained beyond its print, such as indestructible until the end of the turn, stands on it in green.
   Beside the large card it says **Now: …** and **Now without: …**
+- While an ability asks for a target, and while it waits on the stack, its own words stand on a card, without the
+  rest of the text. Point at the card on the table to read all of it.
 - Under the picture of a card stands what its keywords and other words of the game mean. When you know them
   all, turn off **Explain the words on cards** under Options.
 - **Sounds** under Options are short signs that it is your turn, that somebody attacks, or that you lose life.

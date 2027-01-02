@@ -2,7 +2,7 @@
 // The arrangement follows Cockatrice (https://cockatrice.github.io): steps on the
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
-import { choiceOf, fighters, kindOf, objectOf, onwards, placeOf, shift, steps } from './game.js'
+import { choiceOf, fighters, kindOf, modesIn, objectOf, onwards, placeOf, shift, steps } from './game.js'
 import { few, gained, lost } from './gained.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
@@ -451,7 +451,7 @@ export class View {
     }
     if (kind === 'first_turn') return value === view.viewer ? 'I begin' : `${this.state.names[value]} begins`
     if (kind === 'choose_cost') return title(info.costs[value] ?? option.text)
-    if (choice === 'mode') return view.announcing?.body.modes[value]?.text || option.text
+    if (choice === 'mode') return this.modeText(view.announcing, value) || option.text
     if (choice === 'pass') {
       const top = view.stack.at(-1)
       if (top) return `Let ${top.name} resolve`
@@ -728,7 +728,7 @@ export class View {
     // What somebody else casts is worth a look, unless the player reads another card.
     const top = this.stackItems().at(-1)
     const reads = this.reading || this.root.querySelector('.card:hover, .pile-zone:hover, .item:hover') && performance.now() - this.lookedAt < 4000
-    if (top && top.id !== this.topItem && top.controller !== me && !reads) this.previewId = top.id
+    if (top && top.id !== this.topItem && (top.draft ? this.wordsOf(top) : top.controller !== me && !reads)) this.previewId = top.id
     this.topItem = top?.id
 
     this.small = matchMedia(SMALL).matches
@@ -1156,10 +1156,14 @@ export class View {
     if (!card) {
       const item = this.stackItems().find(i => i.id === id)
       // What has left the stack meanwhile can still be read.
-      const picture = item ? this.stackPicture(item) : this.shown?.id === id ? this.shown.picture : this.looks.pictures.get(String(id).replace(/^name:/, ''))
-      if (item) this.shown = { id, picture }
       const source = item && this.find(item.source)
-      const named = picture || item ? null : this.named(id)
+      if (item) {
+        const words = this.wordsOf(item)
+        this.shown = { id, words, picture: words ? null : this.stackPicture(item), name: item.name, color: source ? colorClass(source) : 'grey' }
+      }
+      const shown = this.shown?.id === id ? this.shown : { picture: this.looks.pictures.get(String(id).replace(/^name:/, '')) }
+      const { words, picture } = shown
+      const named = picture || words || item ? null : this.named(id)
       // Most cards have the colours of their cost.
       const colors = named?.colors ?? [...new Set(named?.cost?.match(/[WUBRG]/g))]
       this.preview.replaceChildren(...[
@@ -1169,11 +1173,12 @@ export class View {
           h('b.stats', {}, named.types.includes('creature') ? `${named.power}/${named.toughness}` : '')) : null,
         named ? this.explained(named.text, named.keywords) : null,
         picture ? h('div.big.pic', {}, this.image(picture)) : null,
-        item ? h('p', {}, h('strong', {}, item.name), ` ${this.aims(item)}`) : null,
+        words ? h(`div.big.${shown.color}`, {}, h('div.title', {}, h('strong', {}, shown.name)), h('div.type', {}, 'Ability'), h('p', {}, symbols(words))) : null,
+        item && (!words || item.targets.length) ? h('p', {}, h('strong', {}, item.name), ` ${this.aims(item)}`) : null,
         item && this.manner(item) ? h('p.small', {}, this.manner(item)) : null,
-        item && (item.text ?? source?.text) && !picture ? h('p.small', {}, symbols(item.text ?? source.text)) : null,
-        item ? this.explained(item.text ?? source?.text) : null,
-        picture || item || named ? null : h('p.hint', {}, 'Point at a card to read it here.'),
+        item && (item.text ?? source?.text) && !picture && !words ? h('p.small', {}, symbols(item.text ?? source.text)) : null,
+        item ? this.explained(words || (item.text ?? source?.text)) : null,
+        picture || words || item || named ? null : h('p.hint', {}, 'Point at a card to read it here.'),
       ].filter(Boolean))
       return
     }
@@ -1239,6 +1244,23 @@ export class View {
   explained(text, keywords = [], counters = []) {
     if (!this.table.settings.explain || !this.looks.explain) return null
     return termList(this.looks.explain([...keywords.map(keyword), text ?? '', ...counters.map(c => `${c} counter`)].join('. ')))
+  }
+
+  /**
+   * What an ability on the stack says, without the rest of its card. Once its modes are chosen, only theirs.
+   * Empty for spells, and where nobody knows which part of the card it is.
+   */
+  wordsOf(item) {
+    if ((item.card ?? null) !== null) return ''
+    const [kind] = this.state.decision ? kindOf(this.state.decision) : []
+    const modes = item.draft && kind !== 'choose_mode' ? item.modes.map(i => this.modeText(item, i)) : []
+    return modes.length && modes.every(Boolean) ? modes.map(m => m.replace(/\.?$/, '.')).join(' ') : item.own_text ?? ''
+  }
+
+  /** What one mode of an announced spell or ability says, or ''. */
+  modeText(item, index) {
+    const { modes } = item?.body ?? { modes: [] }
+    return modes[index]?.text || (modesIn(item?.own_text || item?.text, modes.length)[index] ?? '')
   }
 
   /** The picture of a spell, or of the permanent an ability comes from. */
@@ -1351,13 +1373,17 @@ export class View {
     return h('div.stack', { role: 'group', 'aria-label': 'Stack', title: 'Stack: spells and abilities that wait to happen' }, all.map((s, i) => {
       const options = this.byObject.get(s.id)
       if (options) this.drawn.add(s.id)
-      const picture = this.stackPicture(s)
+      // There is no room for words on a small screen.
+      const words = this.small ? '' : this.wordsOf(s)
+      const picture = words ? null : this.stackPicture(s)
       const ability = s.triggered || (s.kind && s.kind !== 'spell')
-      const el = h(`${options ? 'button' : 'div'}.item${options ? '.can-act' : ''}${picture ? '.pic' : ''}`, {
+      const source = this.find(s.source)
+      const el = h(`${options ? 'button' : 'div'}.item${options ? '.can-act' : ''}${picture ? '.pic' : ''}${words ? `.words.${source ? colorClass(source) : 'grey'}` : ''}`, {
         'data-id': s.id, title: [`${s.name} ${this.aims(s)}`, this.manner(s)].filter(Boolean).join('. '),
         onmouseenter: e => this.lookAt(e, s.id), ...(options && { onclick: () => this.pick(options, el) }),
       },
       picture ? [h('span.under', {}, s.name), this.image(picture)] : h('span', {}, s.name),
+      words ? h('p', {}, symbols(words)) : null,
       all.length > 1 ? h('b', { title: 'Order in which these happen' }, all.length - i) : null,
       h(`small.p${s.controller}`, {}, h('strong', {}, this.state.names[s.controller]), s.draft ? 'Choosing…' : ability ? 'Ability' : null))
       return el
@@ -1407,7 +1433,11 @@ export class View {
       }
     }
     if (this.state.can_take_back) buttons.push(h('button.quiet', { onclick: () => table.takeBack() }, 'Take back'))
-    return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
+    const asked = text(table.error ? `${table.error}. ${this.question()}` : this.question())
+    // A large screen shows these words on a card.
+    const words = this.small && view.announcing && kind !== 'choose_mode' ? this.wordsOf({ ...view.announcing, draft: true }) : ''
+    if (words) asked.append(h('small', {}, symbols(words)))
+    return h(`div.prompt.asking${full}`, {}, control, asked, h('div.buttons', {}, buttons))
   }
 
   /** Opens the window in which the player changes their deck for the next game. */
