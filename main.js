@@ -112,6 +112,11 @@ async function startScreen() {
   const deckFields = fields.map(d => h('fieldset', {}, h('legend', {}, d.label), d.select, d.list, d.finder, d.led, d.told))
   const opponents = h('select', { name: 'opponents' })
   const inWords = h('p.small', { role: 'status' })
+  const length = h('label', {}, 'Match ', pick('best_of', [['1', 'one game'], ['3', 'best of three'], ['5', 'best of five']], '1',
+    { title: 'Of several games, whoever wins most of them wins the match. Between them, you can exchange cards with your sideboard' }))
+  /** Matches are for two players, and formats with commanders have no sideboards. */
+  const showLength = () => { length.hidden = chosen.commander || opponents.value !== '1' }
+  opponents.onchange = showLength
   const showFormat = () => {
     inWords.textContent = `${formatInWords(chosen)}.`
     const decks = decksOf.get(chosen.id)
@@ -121,6 +126,7 @@ async function startScreen() {
     const most = Math.min(3, chosen.max_players - 1)
     opponents.replaceChildren(...Array.from({ length: most }, (_, i) => h('option', { value: i + 1 }, `${i + 1}`)))
     opponents.value = Math.min(value || 1, most)
+    showLength()
   }
   const format = pick('format', formats.map(f => [f.id, f.name]), chosen.id, {
     onchange: async () => {
@@ -147,7 +153,7 @@ async function startScreen() {
     h('div.decks', {}, deckFields),
     h('div.fields', {},
       h('label', {}, 'Your name ', h('input', { name: 'name', value: 'Player', size: 10, maxLength: 30 })),
-      h('label', {}, 'Opponents ', opponents),
+      h('label', {}, 'Opponents ', opponents), length,
       h('label', {}, 'Played by ', pick('bot', [
         ...JSON.parse(engine.bots()).map(id => [id, botNames[id] ?? id]), ...Object.entries(players).map(([id, p]) => [id, p.name]),
       ]))),
@@ -155,10 +161,11 @@ async function startScreen() {
     h('p.problem', { role: 'alert' }),
     start,
     credits(pack))
-  for (const name of ['name', 'who', 'first', 'opponents', 'bot']) {
+  for (const name of ['name', 'who', 'first', 'opponents', 'best_of', 'bot']) {
     const field = form.elements[name]
     if (field.options ? [...field.options].some(o => o.value === last[name]) : last[name]) field.value = last[name]
   }
+  showLength()
   form.addEventListener('change', remember)
   root.replaceChildren(form)
 
@@ -199,6 +206,7 @@ async function startScreen() {
       const { any, decks } = theirs
       const other = any ? null : await listOf(theirs, "The bot's deck")
       const from = decks.filter(d => d !== mine.known)
+      const best_of = length.hidden ? 1 : Number(data.get('best_of'))
       const first = { me: 0, other: 1 + Number(BigInt(seed) % BigInt(count)) }[data.get('first')]
       /** A game with this shuffle number, which chooses the decks by chance, too. */
       const deal = async seed => {
@@ -207,7 +215,7 @@ async function startScreen() {
         for (const [i, list] of lists.entries()) {
           others.push({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: await check(list, "The bot's deck"), bot })
         }
-        return { format, seed, seats: [{ ...me, deck: ours }, ...others], first_player: first }
+        return { format, seed, seats: [{ ...me, deck: ours }, ...others], first_player: first, best_of }
       }
       await play(await deal(seed), packId, player && data.get('bot'), null, null, any && deal)
     } catch (e) {
@@ -251,7 +259,12 @@ function findLooks(pack) {
     if (!known.has(front)) known.set(front, JSON.parse(engine.card(names[front])))
     return known.get(front)
   })
-  return { definition, explain, credit: pack.credit, pictures: new Map() }
+  const byName = new Map()
+  const named = name => {
+    if (!byName.has(name)) byName.set(name, names.includes(name) ? JSON.parse(engine.card(name)) : null)
+    return byName.get(name)
+  }
+  return { definition, named, explain, credit: pack.credit, pictures: new Map() }
 }
 
 /** The cards in these decks and the tokens that they can make, as `loadPictures` takes them, in the order of the decks. */
@@ -316,16 +329,20 @@ function keptGame() {
     return null
   }
   if (!packs[game.pack]) return null
-  const { setup: { seats }, summary: { turn, players: counts } } = record
+  const { setup: { seats, best_of }, summary: { turn, players: counts, wins, result } } = record
   const list = names => new Intl.ListFormat('en').format(names)
   const bots = seats.filter(s => s.bot).map(s => s.name)
   const mine = !seats[0].bot
+  const what = best_of > 1 ? 'match' : 'game'
+  const score = !wins ? '' : mine ? `You won ${wins[0]} and lost ${wins[1]} so far. ` : `It is ${wins.join(' to ')}. `
+  // Between two games of a match, the last one doesn't matter any more.
+  const at = result ? 'The next game has not begun. Last' : `Turn ${turn}, ${mine ? `you have ${counts[0].life} life, ` : ''}last`
   const when = new Date(game.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
   const problem = h('p.problem', { role: 'alert' })
   const go = h('button.main', { type: 'button', onclick: goOn }, 'Go on')
   const box = h('section.kept', { 'aria-label': 'Your last game' },
-    h('p', {}, h('strong', {}, mine ? `Your game against ${list(bots)} is not over.` : `The game of ${list(bots)} is not over.`),
-      ` Turn ${turn}, ${mine ? `you have ${counts[0].life} life, ` : ''}last played ${when}. A new game takes its place.`),
+    h('p', {}, h('strong', {}, mine ? `Your ${what} against ${list(bots)} is not over.` : `The ${what} of ${list(bots)} is not over.`),
+      ` ${score}${at} played ${when}. A new game takes its place.`),
     problem,
     h('div.buttons', {}, go, h('button.quiet', { type: 'button', onclick: () => { save('game', null); box.remove() } }, 'Delete it')))
   return box
@@ -362,7 +379,8 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
     for (const [i, seat] of seats.entries()) if (guest && seat.bot) guests[i] = await players[guest].join({ seat: i, deck: seat.deck })
     const shown = await withCards(packs[pack], () => {
       looks = findLooks(packs[pack])
-      return comingUp(packs[pack], seats.map(s => s.deck))
+      // Bots keep their sideboards where they are.
+      return comingUp(packs[pack], seats.map(s => (s.bot ? { ...s.deck, sideboard: [] } : s.deck)))
     })
     const start = await waitFor(tell => {
       const loading = loadPictures(shown, looks.pictures, (...far) => { tell(...far); view?.drawSoon() })
@@ -385,8 +403,8 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
   // It asks at the usual moments, whatever the player set for other games.
   const rules = guide ? { ...settings, ...usual, fullControl: false } : settings
   /** Keeps the game in the browser for as long as the player can go on with it. */
-  const keep = ({ state: { view, revision }, game, watching }) => {
-    if (view.result || (view.players[0].lost && !watching)) return save('game', null)
+  const keep = ({ state: { view, revision }, match, game, watching }) => {
+    if (match ? match.result : view.result || (view.players[0].lost && !watching)) return save('game', null)
     if (kept === revision) return
     kept = revision
     save('game', { pack, guest, at: Date.now(), record: game.record(), ...(guide && { lessons: [...guide.seen] }) })
@@ -409,7 +427,7 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
       end()
       try {
         // The setup of a kept game has it among the numbers of its format.
-        const next = { format: setup.format, seats, first_player: setup.first_player ?? setup.config?.first_player }
+        const next = { format: setup.format, best_of: setup.best_of, seats, first_player: setup.first_player ?? setup.config?.first_player }
         const again = deal ? await deal(byChance()) : { ...next, seed: guide ? goodStart(engine, next) : byChance() }
         await play(again, pack, guest, null, guide && [...guide.seen], deal)
       } catch (e) {

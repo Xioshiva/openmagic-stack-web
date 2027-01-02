@@ -53,6 +53,10 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Find cards** looks through all cards by words, colours, type, cost and format, and puts them into the deck.
   In formats with a commander it can show only those that fit yours. It looks at the texts of the engine, which
   say "draw 2" where a printed card says "draw two cards"; it understands common words of both.
+- **Match** makes it a best of three or a best of five against one opponent, in formats with sideboards. After each
+  game, **Change my deck** opens your main deck and your sideboard side by side, and a click moves a card from one to
+  the other. The loser says who begins the next game. Bots keep their decks. Write your sideboard below the word
+  "Sideboard" in your list, or add cards to it with **Find cards**.
 - Damage for several creatures, or for the player behind them, comes shared out the way most players would do
   it. **Deal damage** takes that, and **Change** moves it about, as far as the rules allow.
 - When you scry or surveil, or put several cards back into a library, drag the cards into the
@@ -146,6 +150,7 @@ the server hands out instead.
 | `guide.js` | The lessons of a first game, and when each of them comes up |
 | `card-search.js` | The window that finds cards and puts them into a deck. The engine does the search |
 | `deck-field.js` | Draws the choice of a deck, on the start page and in a room |
+| `sideboard.js` | Which cards go in and out between two games of a match, and the window for it |
 | `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |
 | `storage.js` | What the browser remembers |
 | `start.js` | Starts the page. Replace it to add players of your own |

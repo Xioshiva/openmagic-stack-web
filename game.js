@@ -170,6 +170,30 @@ export class AnyTable {
   hit = null
   goOn() {}
 
+  /** The match of several games that this game belongs to, or null: see "Matches" in engine/docs/SESSION.md. */
+  get match() {
+    return this.state?.match ?? null
+  }
+
+  /** Between two games of a match: what the next one waits for, or null. */
+  get between() {
+    return this.match?.next ?? null
+  }
+
+  /** Whether the next game of the match waits for the player, who can change their deck first. See `nextGame`. */
+  get nextIsMine() {
+    return Boolean(this.between) && !this.watching && !this.between.ready[this.state.seat]
+  }
+
+  /** Forgets what was only about the game before. Comes before the first events of a new one. */
+  newGame({ game }) {
+    this.news = null
+    this.outs.clear()
+    this.turnNow = 0
+    this.skip = null
+    this.log.push(`--- Game ${game} ---`)
+  }
+
   /** Writes down what happened. names: the players' names at that time. */
   hear(all, seat, names) {
     // A server could send anything.
@@ -389,15 +413,30 @@ export class AnyTable {
     if (!asked()) this.planned = []
   }
 
+  /** How the match stands: "You lead 1 to 0 in the best of three". */
+  get standing() {
+    const { match, state: { seat, names } } = this
+    const [a, b] = match.wins
+    const at = `${Math.max(a, b)} to ${Math.min(a, b)}`
+    const best = `in the best of ${inWords(match.best_of)}`
+    if (a === b) return `It is ${at} ${best}`
+    const ahead = a > b ? 0 : 1
+    const you = ahead === seat && !this.watching
+    if (match.result) return `${you ? 'You' : names[ahead]} won ${at}`
+    return `${you ? 'You lead' : `${names[ahead]} leads`} ${at} ${best}`
+  }
+
   /**
-   * How the game ended for the player, or null as long as they are in it: {title, why, players, over}.
+   * How the game ended for the player, or null as long as they are in it: {head, title, why, players, over}.
    * `players` has {seat, name, life, lost, words} for each of them, and without `over`, the others play on.
+   * In a match, they have `wins` too, and `next` says that there is another game after this one.
    */
   get ending() {
+    const { match } = this
     const { view, names, seat } = this.state
     const { result, players, turn } = view
     const you = this.watching ? null : seat
-    if (!result && (you === null || !players[seat].lost)) return null
+    if (!result && !match?.result && (you === null || !players[seat].lost)) return null
     const who = i => (i === you ? 'You' : names[i])
     const why = i => {
       if (!players[i].lost) return ''
@@ -408,7 +447,23 @@ export class AnyTable {
     const last = players.map((_, i) => i).filter(i => players[i].lost && this.outs.get(i)?.turn === this.turnNow)
     const reasons = (won === undefined && result ? last : result ? last.filter(i => i !== won) : [seat]).map(i => `${who(i)} ${why(i)}.`)
     if (result && !reasons.length) reasons.push(`It was over in turn ${turn}, because a card said so or it would have gone on for ever.`)
+    if (match) {
+      const { game, wins, best_of: best, next } = match
+      // Whoever gives up a match loses it, whatever the last game was like.
+      const first = match.result ? match.result.won : won
+      const gaveUp = match.result && wins[first] <= best / 2
+      const again = next && `${next.chooser === you ? 'You choose' : `${names[next.chooser]} chooses`} who begins game ${game + 1}.`
+      return {
+        head: match.result ? 'The match is over' : `Game ${game} is over`,
+        title: `${first === undefined ? 'Nobody wins' : first === you ? 'You win' : `${names[first]} wins`} ${match.result ? 'the match' : `game ${game}`}${first === you ? '!' : ''}`,
+        why: gaveUp ? `${who(1 - first)} gave up the match.` : [...reasons, `${this.standing}.`, again].filter(Boolean).join(' '),
+        players: players.map((p, i) => ({ seat: i, name: names[i], life: p.life, wins: wins[i], lost: first !== undefined && i !== first, words: i === first ? 'won' : gaveUp ? 'gave up' : why(i) })),
+        over: true,
+        next: Boolean(next),
+      }
+    }
     return {
+      head: result ? 'The game is over' : 'The game goes on',
       title: !result ? 'You are out of the game' : won === undefined ? 'Nobody wins' : won === you ? 'You win!' : `${names[won]} wins`,
       why: [...reasons, ...(result ? [] : ['The others play on.'])].join(' '),
       players: players.map((p, i) => ({ seat: i, name: names[i], life: p.life, lost: p.lost, words: i === won ? 'won' : why(i) })),
@@ -589,6 +644,8 @@ export class Table extends AnyTable {
     this.skip = null
     this.running = false
     this.closed = false
+    /** Whether the player wants to go on after a game of a match. */
+    this.onward = false
     /** What the player has seen coming: things on the stack, by id, and the turn of an attack. */
     this.noticed = { items: new Set(), turn: null }
     this.ask({ type: 'look' })
@@ -614,10 +671,32 @@ export class Table extends AnyTable {
       return false
     }
     this.error = null
+    const { match } = answer
+    if (match && match.game !== this.match?.game) this.newGame(match)
     this.state = answer
     this.seen = answer.seen
     this.happened = answer.events
     return this.hear(answer.events, answer.seat, answer.names)
+  }
+
+  get nextIsMine() {
+    // Whoever watches says when they have seen enough of the last game.
+    return this.watching ? Boolean(this.between) && !this.onward : super.nextIsMine
+  }
+
+  newGame(match) {
+    super.newGame(match)
+    this.onward = false
+    this.noticed = { items: new Set(), turn: null }
+  }
+
+  /** Goes on with the next game of the match. deck: {main, sideboard} after sideboarding, as [name, count]. Without it, it stays the same. */
+  nextGame(deck = null) {
+    if (!this.nextIsMine || this.running) return undefined
+    if (!this.watching) this.ask({ type: 'sideboard', ...deck })
+    if (this.error) return this.onChange(this)
+    this.onward = true
+    return this.run()
   }
 
   /** The player has seen what lies on the stack, and who attacks. */
@@ -701,6 +780,13 @@ export class Table extends AnyTable {
     return this.run()
   }
 
+  /** Gives up the whole match, also between two games. */
+  concedeMatch() {
+    this.ask({ type: 'concede_match' })
+    this.goOn()
+    return this.run()
+  }
+
   close() {
     this.closed = true
     this.goOn()
@@ -753,10 +839,13 @@ export class Table extends AnyTable {
       while (!this.closed) {
         const seat = this.game.waitingFor()
         if (seat === undefined) break
+        // After a game of a match, the player looks at its end and at their deck for as long as they like.
+        if (this.between && !this.onward) break
         let visible
         const { view: before } = this.state
         if (this.bots[seat]) {
-          if (!await this.askGuest(seat)) this.game.runBots(1)
+          // Guests answer the questions of a game, and keep their decks between two of them.
+          if (this.between || !await this.askGuest(seat)) this.game.runBots(1)
           if (this.closed) break
           visible = this.ask({ type: 'look' })
         } else {

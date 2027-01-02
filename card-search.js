@@ -36,7 +36,7 @@ export class CardSearch {
   /**
    * pack: where the cards come from. rules: the pack whose formats count, if it is another one.
    * formats: [{id, name, commander}]. format: the id of the one that is chosen first.
-   * deck: {label, plain(), change(name, by)}, where `plain` gives the deck as the engine writes it. See DeckField.
+   * deck: {label, plain(), change(name, by, part)}, where `plain` gives the deck as the engine writes it. See DeckField.
    */
   constructor({ pack, rules, formats, format, deck }) {
     Object.assign(this, { pack, rules, formats, deck, colors: new Set(), found: [], total: 0, asked: 0, list: '' })
@@ -221,16 +221,22 @@ export class CardSearch {
   showCount() {
     const { deck, shown } = this
     if (!deck || !shown) return
-    const n = cardsIn(this.list, shown.name)
-    const button = (text, label, by) => h('button', { type: 'button', 'aria-label': label, disabled: by < 0 && !n, onclick: () => this.change(shown, by) }, text)
-    this.buttons.replaceChildren(h('p', {}, n ? `${n} in ${deck.label.toLowerCase()}` : `Not in ${deck.label.toLowerCase()}`),
-      button('−', `Take one ${shown.name} out`, -1), button('+', `Put one ${shown.name} in`, 1), button('+4', `Put four ${shown.name} in`, 4))
-    if (this.formats.find(f => f.id === this.format.value)?.max_copies === 1) this.buttons.lastChild.remove()
+    const format = this.formats.find(f => f.id === this.format.value)
+    const line = (part, into) => {
+      const n = cardsIn(this.list, shown.name, part)
+      const button = (text, label, by) => h('button', { type: 'button', 'aria-label': label, disabled: by < 0 && !n, onclick: () => this.change(shown, by, part) }, text)
+      return [h('p', {}, n ? `${n} in ${into}` : `Not in ${into}`),
+        button('−', `Take one ${shown.name} out of ${into}`, -1), button('+', `Put one ${shown.name} into ${into}`, 1),
+        format?.max_copies === 1 ? null : button('+4', `Put four ${shown.name} into ${into}`, 4)]
+    }
+    this.buttons.replaceChildren(h('div', {}, line('deck', deck.label.toLowerCase())),
+      // Formats with commanders have none.
+      format?.commander ? '' : h('div', {}, line('sideboard', 'the sideboard')))
   }
 
-  async change(card, by) {
+  async change(card, by, part) {
     const back = document.activeElement?.getAttribute('aria-label')
-    await this.deck.change(card.name, by)
+    await this.deck.change(card.name, by, part)
     await this.readDeck()
     this.showCount()
     for (const [i, row] of [...this.rows.children].entries()) if (row.dataset.name === card.name) row.replaceWith(this.row(this.found[i]))
