@@ -280,7 +280,7 @@ function comingUp({ pictures }, decks) {
   }
   const [cards, tokens] = [[...made].filter(([name]) => inDecks.has(name)), [...made].filter(([name]) => !inDecks.has(name))]
   return {
-    cards: cards.map(([name, card]) => ({ key: pictureKey({ name }), name, set: printings[name], faces: card.faces?.map(f => f.name) })),
+    cards: cards.map(([name, card]) => ({ key: pictureKey({ name }), name, set: printings[name], faces: card.faces?.map(f => f.name), definition: card })),
     tokens: tokens.map(([, card]) => ({ key: pictureKey(card), card })),
   }
 }

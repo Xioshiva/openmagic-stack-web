@@ -103,13 +103,18 @@ export class OnlinePage {
 
   async leave() {
     const { room } = this.online
-    const me = this.game?.table.state?.view.players[this.game.table.state.view.viewer]
+    const { table } = this.game ?? {}
+    const { match, between } = table ?? {}
+    const me = table?.state?.view.players[table.state.view.viewer]
     if (room?.phase === 'playing') {
-      const out = me?.lost
-      const answer = await ask('Leave the game?', out ? 'You are out of this game. You can stay and watch.'
-        : 'Whoever leaves concedes the game and gives up their seat.',
-      [...(out ? [] : [['Concede and stay in the room', 'concede']]), ['Leave for good', 'leave']])
-      if (answer === 'concede') return this.game?.table.concede()
+      const out = !match && me?.lost
+      const ways = match ? [...(between ? [] : [['Concede this game', 'game']]), ['Concede the match', 'match']]
+        : out ? [] : [['Concede and stay in the room', 'game']]
+      const answer = await ask(match ? 'Leave the match?' : 'Leave the game?', out ? 'You are out of this game. You can stay and watch.'
+        : `Whoever leaves concedes the ${match ? 'match' : 'game'} and gives up their seat.${match ? ' You can also concede and stay.' : ''}`,
+      [...ways, ['Leave for good', 'leave']])
+      if (answer === 'game') return table?.concede()
+      if (answer === 'match') return table?.concedeMatch()
       if (!answer) return
     }
     await this.online.leave()
@@ -153,6 +158,9 @@ class ServerCards {
     /** What to look up, by the key of the picture, as findPictures or findTokens take it. */
     this.wanted = new Map()
     this.definition = number => definitionOf(number, front => this.known.get(front) ?? unknown)
+    /** The cards of the player's own deck by name, for sideboarding, where there are no numbers. */
+    this.own = new Map()
+    this.named = name => this.own.get(name) ?? null
   }
 
   async learn(numbers) {
@@ -173,6 +181,7 @@ class ServerCards {
   async expect(list) {
     try {
       const { cards, tokens } = await this.cards.pictures(list)
+      for (const { name, definition } of cards) this.own.set(name, definition)
       for (const w of [...cards, ...tokens]) this.wanted.set(w.key, w)
     } catch (e) {
       console.warn('The pictures of this deck come later:', e)
@@ -250,9 +259,11 @@ class OnlineGame {
 
   /** With fast bots, several updates can come before the browser shows one of them. */
   drawSoon() {
-    const { state } = this.table
-    document.title = state.view.result ? 'The game is over' : this.table.myTurnToChoose ? '● Your move' : pageTitle
-    if (this.waiting !== state.view.waiting_for) [this.waiting, this.since] = [state.view.waiting_for, Date.now()]
+    const { state, between } = this.table
+    document.title = state.view.result && !between ? 'The game is over' : this.table.myTurnToChoose || this.table.nextIsMine ? '● Your move' : pageTitle
+    // Between two games of a match, it can be both of them.
+    const waiting = JSON.stringify(between ? [state.match.game, between.ready] : state.view.waiting_for)
+    if (this.waiting !== waiting) [this.waiting, this.since] = [waiting, Date.now()]
     this.clockAt = performance.now()
     this.frame ??= requestAnimationFrame(() => {
       this.frame = null
@@ -288,8 +299,8 @@ class OnlineGame {
   /** Puts signs on the players at the table, too. The view draws these anew after every change. */
   signs() {
     const { room } = this.online
-    const { view } = this.table?.state ?? {}
-    this.standIn.hidden = room.phase !== 'playing' || Boolean(view?.players[view.viewer].lost)
+    const { view, match } = this.table?.state ?? {}
+    this.standIn.hidden = room.phase !== 'playing' || Boolean(!match && view?.players[view.viewer].lost)
     for (const [i, s] of room.seats.entries()) {
       const avatar = this.element.querySelector(`.avatar.p${i}`)
       if (!avatar) continue
@@ -315,15 +326,22 @@ class OnlineGame {
   showClock() {
     const { room, update } = this.online
     const waits = Date.now() - this.since > LONG
+    const { between, state } = this.table ?? {}
+    const slow = seat => (between ? !between.ready[seat] : state?.view.waiting_for === seat)
     for (const button of this.people.querySelectorAll('[data-help]')) {
       const s = room.seats[button.dataset.help]
-      button.hidden = s.connected && !(waits && this.waiting === Number(button.dataset.help)) || Boolean(s.stand_in && s.connected)
+      button.hidden = s.connected && !(waits && slow(Number(button.dataset.help))) || Boolean(s.stand_in && s.connected)
     }
     const clock = update?.clock
     if (!clock || room.phase !== 'playing') return
     const used = performance.now() - this.clockAt
     for (const el of this.people.querySelectorAll('[data-clock]')) {
       const seat = Number(el.dataset.clock)
+      if (between) {
+        // Whoever is not ready in time keeps their deck.
+        el.textContent = between.ready[seat] || !Number.isFinite(clock.sideboard_ms) ? '' : time(Math.max(0, clock.sideboard_ms - used))
+        continue
+      }
       const on = clock.seat === seat
       const free = on ? Math.max(0, clock.free_ms - used) : 0
       const reserve = Math.max(0, (clock.reserve_ms[seat] ?? 0) - (on ? Math.max(0, used - clock.free_ms) : 0))
