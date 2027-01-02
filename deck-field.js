@@ -133,12 +133,15 @@ export class DeckField {
     return this.take().then(deck => deck.list, () => this.list.value)
   }
 
-  /** Puts cards into the main deck, or takes them out of it. A ready-made deck becomes the player's own list then. */
-  async change(card, by) {
+  /**
+   * Puts cards into the main deck, or takes them out of it. part: 'sideboard' for that one.
+   * A ready-made deck becomes the player's own list then.
+   */
+  async change(card, by, part = 'deck') {
     const { known, own } = this
     if (known && own?.trim() && own.trim() !== known.list.trim() && !await ask('Replace your own list?',
       `You have a list of your own. If you change "${known.name}", that becomes your list instead.`, [['Replace it', true]])) return
-    this.own = withCard(await this.plain(), card, by)
+    this.own = withCard(await this.plain(), card, by, part)
     this.select.value = OWN
     this.show()
     await this.look()

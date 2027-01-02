@@ -5,6 +5,7 @@
 import { choiceOf, fighters, kindOf, objectOf, placeOf, shift, steps } from './game.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
+import { Sideboarding, sideWindow } from './sideboard.js'
 import { play, soundOf } from './sounds.js'
 
 /** h('div.card', {title: 'x'}, child, 'text'). Text is never read as HTML. */
@@ -147,7 +148,8 @@ export class View {
    * looks: {definition, pictures, credit}. `definition` finds the engine's
    * definition for a card number, `pictures` is a Map from pictureKey to
    * {url, artist}. Without a picture, a card is drawn as text. `explain` gives the
-   * words in a text that need an explanation: [{name, text}].
+   * words in a text that need an explanation: [{name, text}]. `named`, if there is one,
+   * finds a definition by the name of a card, for sideboarding.
    * guide: tells a new player what to do, see guide.js.
    */
   constructor(root, { onLeave, onAgain, onSave, onSettings, onDraw, onFold, next = 'Choose other decks', looks, guide }) {
@@ -167,8 +169,10 @@ export class View {
     this.menu = null
     this.open = null
     this.optionsOpen = false
-    /** What the player has read about the end: "out" of the game, or the game is "over". */
+    /** What the player has read about the end, as its heading. */
     this.endRead = null
+    /** The deck that the player changes for the next game of a match, see sideboard.js. */
+    this.side = null
     /** Cards that the player puts in order, see `readOrder`, and the one that they drag. */
     this.order = null
     this.held = null
@@ -228,7 +232,7 @@ export class View {
       const last = this.lastClick
       const byKey = !e.clientX && !e.clientY
       const again = last && e.timeStamp - last.timeStamp < 350 && Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) < 6
-      if (again && !byKey && e.target.closest('.board, .phases, .window, .stack')) e.stopPropagation()
+      if (again && !byKey && e.target.closest('.board, .phases, .window:not(.side), .stack')) e.stopPropagation()
       else this.lastClick = e
     }
     root.addEventListener('click', this.onClick, true)
@@ -242,7 +246,7 @@ export class View {
     }
     this.onHold = e => {
       this.wasHeld = false
-      const el = this.small && e.pointerType !== 'mouse' && e.target.closest('.card, .item, .pile-zone')
+      const el = this.small && e.pointerType !== 'mouse' && e.target.closest('.card, .item, .pile-zone, .swap')
       if (!el || !el.dataset.id) return
       const over = new AbortController()
       const timer = setTimeout(() => {
@@ -296,7 +300,8 @@ export class View {
     for (const option of this.state.decision.options) {
       // Tapping for mana early is only useful when paying by hand.
       if (kind === 'priority' && table.settings.autoPay && option.choice.tap_for_mana) continue
-      if (objectOf(option) !== undefined) add(this.byObject, objectOf(option), option)
+      if (kind === 'first_turn') this.plain.push(option)
+      else if (objectOf(option) !== undefined) add(this.byObject, objectOf(option), option)
       else if (playerOf(option) !== undefined) add(this.byPlayer, playerOf(option), option)
       else this.plain.push(option)
     }
@@ -412,6 +417,7 @@ export class View {
       const name = side ? this.definition(this.find(object).card % 2 ** 28 + side * 2 ** 28).name : this.nameOf(object)
       return `Cast ${name}${by ? ` with ${by}` : ''}: ${price}`
     }
+    if (kind === 'first_turn') return value === view.viewer ? 'I begin' : `${this.state.names[value]} begins`
     if (kind === 'choose_cost') return title(info.costs[value] ?? option.text)
     if (choice === 'mode') return view.announcing?.body.modes[value]?.text || option.text
     if (choice === 'pass') {
@@ -443,6 +449,7 @@ export class View {
     const spell = view.announcing?.name
     const forSpell = spell ? ` for ${spell}` : ''
     switch (kind) {
+      case 'first_turn': return 'You choose who begins. Whoever does draws no card in their first turn.'
       case 'mulligan': return info.taken ? `Keep this hand? Mulligans so far: ${info.taken}.` : 'Keep this hand?'
       case 'priority': {
         const top = view.stack.at(-1)
@@ -671,6 +678,11 @@ export class View {
     const { id: focus, key } = document.activeElement?.dataset ?? {}
     const across = this.root.querySelector('.others')?.scrollLeft ?? 0
     const inHand = this.root.querySelector('.hand')?.scrollLeft ?? 0
+    const inSide = this.root.querySelector('.side .both')?.scrollTop ?? 0
+    if (this.game !== table.match?.game) {
+      // Another game of a match: nothing of the last one counts any more.
+      Object.assign(this, { game: table.match?.game, newsRead: null, open: null, previewId: null, turn: null, lives: [], logFollows: true })
+    }
 
     // What somebody else casts is worth a look, unless the player reads another card.
     const top = this.stackItems().at(-1)
@@ -713,6 +725,7 @@ export class View {
     this.scrollLog(logTop)
     this.fit()
     this.root.querySelector('.hand').scrollLeft = inHand
+    if (this.side) this.root.querySelector('.side .both').scrollTop = inSide
     this.drawArrows()
     for (const at of this.guide?.now?.at ?? []) for (const el of this.root.querySelectorAll(at)) el.classList.add('look-here')
     this.onDraw?.()
@@ -1074,6 +1087,12 @@ export class View {
     this.showPreview(id)
   }
 
+  /** The definition behind "name:Shock", or null. */
+  named(id) {
+    const name = /^name:(.+)/.exec(id)?.[1]
+    return name ? this.looks.named?.(name) ?? null : null
+  }
+
   /** id: a card, something on the stack, or "name:Shock" for a card from the log. */
   showPreview(id) {
     this.previewId = id
@@ -1087,13 +1106,21 @@ export class View {
       const picture = item ? this.stackPicture(item) : this.shown?.id === id ? this.shown.picture : this.looks.pictures.get(String(id).replace(/^name:/, ''))
       if (item) this.shown = { id, picture }
       const source = item && this.find(item.source)
+      const named = picture || item ? null : this.named(id)
+      // Most cards have the colours of their cost.
+      const colors = named?.colors ?? [...new Set(named?.cost?.match(/[WUBRG]/g))]
       this.preview.replaceChildren(...[
+        named ? h(`div.big.${colors.length > 1 ? 'gold' : colorNames[colors[0]] ?? 'grey'}`, {},
+          h('div.title', {}, h('strong', {}, named.name), h('span.cost', {}, symbols(named.cost))),
+          h('div.type', {}, typeLine({ now: named })), h('p', {}, symbols(named.text)),
+          h('b.stats', {}, named.types.includes('creature') ? `${named.power}/${named.toughness}` : '')) : null,
+        named ? this.explained(named.text, named.keywords) : null,
         picture ? h('div.big.pic', {}, this.image(picture)) : null,
         item ? h('p', {}, h('strong', {}, item.name), ` ${this.aims(item)}`) : null,
         item && this.manner(item) ? h('p.small', {}, this.manner(item)) : null,
         item && (item.text ?? source?.text) && !picture ? h('p.small', {}, symbols(item.text ?? source.text)) : null,
         item ? this.explained(item.text ?? source?.text) : null,
-        picture || item ? null : h('p.hint', {}, 'Point at a card to read it here.'),
+        picture || item || named ? null : h('p.hint', {}, 'Point at a card to read it here.'),
       ].filter(Boolean))
       return
     }
@@ -1279,6 +1306,8 @@ export class View {
     const { view, names } = this.state
     const phase = (phases.find(([, ...s]) => s.includes(view.step))?.[0] ?? title(view.step)).toLowerCase()
     const turn = h('small', {}, view.turn === 0 ? 'Before the game' : `Turn ${view.turn}, ${view.active === view.viewer && !table.watching ? 'your turn' : names[view.active]}, ${phase}${view.time ? `, ${view.time}` : ''}`)
+    const { match } = table
+    if (match) turn.prepend(`Game ${match.game}, ${match.wins[view.viewer]} to ${match.wins[1 - view.viewer]}. `)
     const text = message => h('p', { role: 'status' }, turn, symbols(this.say(message)))
     const { ending } = table
     if (ending?.over) return h('div.prompt.over', {}, text(`${ending.title.replace(/!$/, '')}${/!$/.test(ending.title) ? '!' : '.'}`), h('div.buttons', {}, this.nextButtons()))
@@ -1296,8 +1325,8 @@ export class View {
     }
 
     const [kind] = kindOf(this.state.decision)
-    // Of several amounts of damage, the first one is what most would do.
-    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice)) ?? (kind === 'assign_damage' ? this.plain[0] : null)
+    // Of several amounts of damage, the first one is what most would do, and most like to begin.
+    const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice)) ?? (['assign_damage', 'first_turn'].includes(kind) ? this.plain[0] : null)
     const buttons = this.sharing ? this.shareButtons() : table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
       h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
@@ -1318,8 +1347,26 @@ export class View {
     return h(`div.prompt.asking${full}`, {}, control, text(table.error ? `${table.error}. ${this.question()}` : this.question()), h('div.buttons', {}, buttons))
   }
 
+  /** Opens the window in which the player changes their deck for the next game. */
+  openSide() {
+    this.side ??= new Sideboarding(this.table.between, this.looks.named)
+    this.draw(this.table)
+  }
+
+  /** The same after a game with another one to come. */
+  matchButtons() {
+    const { table } = this
+    const { between, match } = table
+    if (!table.nextIsMine) return [h('p', {}, `Waiting for ${listed(this.state.names.filter((_, i) => !between.ready[i]))}…`)]
+    const next = match.game + 1
+    const go = main => h(`button.${main ? 'main' : 'quiet'}`, { onclick: () => table.nextGame(), 'data-key': 'next' }, main ? `Go on to game ${next}` : 'Go on with the same deck')
+    if (table.watching || !new Sideboarding(between).possible) return [go(true)]
+    return [h('button.main', { onclick: () => this.openSide(), 'data-key': 'side' }, 'Change my deck'), go(false)]
+  }
+
   /** What the player can do after a game. `first`: whether one of them stands out. */
   nextButtons(first = true) {
+    if (this.table.ending?.next) return this.matchButtons()
     const again = this.onAgain && h('button', { onclick: this.onAgain, 'data-key': 'again' }, 'Play again')
     const all = [again, h('button', { onclick: this.onLeave, 'data-key': 'leave' }, this.next)].filter(Boolean)
     for (const [i, b] of all.entries()) b.className = first && !i ? 'main' : 'quiet'
@@ -1327,14 +1374,15 @@ export class View {
   }
 
   /** How the game ended, for everybody at the table. */
-  endWindow({ title, why, players, over }) {
-    const close = () => { this.endRead = over ? 'over' : 'out'; this.draw(this.table) }
+  endWindow({ head, title, why, players, over, next }) {
+    const close = () => { this.endRead = head; this.draw(this.table) }
+    const games = n => `${n} ${n === 1 ? 'game' : 'games'}`
     const look = h('button.quiet', { onclick: close, 'data-key': 'look' }, over ? 'Look at the table' : 'Keep watching')
     return h('section.window.end', { 'aria-label': title },
-      h('header', {}, h('h2', {}, over ? 'The game is over' : 'The game goes on'), h('button.quiet', { onclick: close, 'aria-label': 'Close' }, '✕')),
+      h('header', {}, h('h2', {}, head), h('button.quiet', { onclick: close, 'aria-label': 'Close' }, '✕')),
       h('p.result', {}, title), h('p', {}, why),
-      h('ul', {}, players.map(({ seat, name, life, lost, words }) => h(`li${lost ? '.lost' : ''}`, {},
-        h(`strong.p${seat}`, {}, name), h('span', {}, `${life} life`), h('span', {}, words)))),
+      h('ul', {}, players.map(({ seat, name, life, lost, words, wins }) => h(`li${lost ? '.lost' : ''}`, {},
+        h(`strong.p${seat}`, {}, name), h('span', {}, wins === undefined || next ? `${life} life` : games(wins)), h('span', {}, words)))),
       h('div.buttons', {}, over || !this.table.online ? this.nextButtons() : null, look))
   }
 
@@ -1431,8 +1479,23 @@ export class View {
       else this.open = null
     }
     const { ending } = this.table
-    if (ending && this.endRead !== 'over' && (ending.over || !this.endRead)) found.unshift(this.endWindow(ending))
+    if (!this.table.nextIsMine) this.side = null
+    if (this.side) found.unshift(this.sideboarding())
+    else if (ending && this.endRead !== ending.head) found.unshift(this.endWindow(ending))
     return found.length ? h('div.windows', {}, found) : null
+  }
+
+  /** Between two games of a match. */
+  sideboarding() {
+    const { table, side } = this
+    return sideWindow({
+      side, game: table.match.game + 1, error: table.error && `${title(table.error)}.`,
+      hint: this.say('Click a card to move one copy of it to the other side. Others only see how many cards your sideboard has.'),
+      onGo: deck => table.nextGame(deck),
+      onMove: () => { table.error = null },
+      onBack: () => { this.side = null; table.error = null; this.draw(table) },
+      onPoint: (e, name) => this.lookAt(e, `name:${name}`),
+    })
   }
 
   /** Cards that go into a library: the player drags them into order, or away, and confirms once. */
@@ -1612,7 +1675,8 @@ export class View {
     const option = (value, label, current) => h('option', { value, selected: value === String(current) }, label)
     const changed = () => { this.onSettings?.(); this.table.run() }
     const check = (key, label) => h('label', {}, h('input', { type: 'checkbox', checked: settings[key], onchange: e => { settings[key] = e.target.checked; changed() } }), ` ${label}`)
-    const leave = view.result || this.table.watching || view.players[view.viewer].lost
+    const { match } = this.table
+    const leave = this.table.watching || (match ? match.result : view.result || view.players[view.viewer].lost)
     // The bar above such a game has what is missing here.
     const { online } = this.table
     return h('div.tools', {},
@@ -1636,15 +1700,20 @@ export class View {
         // It holds all hidden cards, so a server hands it out after the game.
         online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
-      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.concede() }, 'Concede'))
+      online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.concede(), 'data-key': 'concede' }, this.table.between ? 'Concede the match' : 'Concede'))
   }
 
   async concede() {
+    const { table } = this
+    const { match, between } = table
     const others = this.state.view.players.filter(p => !p.lost).length > 2
     if (this.small) this.setPanel(false)
-    const sure = await ask('Concede this game?', `You lose it, and there is no way back.${others ? ' The others play on without you.' : ''}`, [['Concede', true]])
+    const what = between ? await ask('Concede the match?', 'You lose it without another game, and there is no way back.', [['Concede', 'match']])
+      : match ? await ask('Concede?', 'You can lose only this game, or the whole match. There is no way back.', [['This game', 'game'], ['The whole match', 'match']])
+        : await ask('Concede this game?', `You lose it, and there is no way back.${others ? ' The others play on without you.' : ''}`, [['Concede', 'game']])
     // The game goes on behind the question, and can be over by now.
-    if (sure && !this.table.ending) this.table.concede()
+    if (what === 'match' && !table.match.result) table.concedeMatch()
+    else if (what === 'game' && !table.ending) table.concede()
   }
 
   /** Arrows from blockers to attackers, and from spells and attackers to what they aim at. */

@@ -66,25 +66,29 @@ function linesOf(list) {
   })
 }
 
-/** How many of a card are in a plain list, in all its parts. */
-export const cardsIn = (list, name) => linesOf(list).reduce((sum, line) => sum + (line.name === name ? line.n : 0), 0)
+/** Whether a line belongs to the sideboard, or to what the player begins with. */
+const inPart = (line, part) => (line.part === 'sideboard') === (part === 'sideboard')
+
+/** How many of a card are in a plain list: in its sideboard, in everything else ('deck'), or in all of it. */
+export const cardsIn = (list, name, part) =>
+  linesOf(list).reduce((sum, line) => sum + (line.name === name && (!part || inPart(line, part)) ? line.n : 0), 0)
 
 /** The commanders in a plain list. */
 export const leadersOf = list => linesOf(list).flatMap(l => (l.part === 'commander' && l.name ? [l.name] : []))
 
-/** The list with more of a card in the main deck, or with fewer of it. */
-export function withCard(list, name, by) {
+/** The list with more of a card in the main deck or in the sideboard, or with fewer of it there. */
+export function withCard(list, name, by, part = 'deck') {
   const lines = linesOf(list)
-  const main = lines.filter(l => l.part === 'deck')
-  const old = (by < 0 ? [...main, ...lines] : main).find(l => l.name === name)
+  const there = lines.filter(l => l.part === part)
+  const old = (by < 0 ? [...there, ...lines.filter(l => inPart(l, part))] : there).find(l => l.name === name)
   if (old) {
     const n = Math.max(0, old.n + by)
     return lines.flatMap(l => (l !== old ? [l.text] : n ? [`${n} ${name}`] : [])).join('\n')
   }
   if (by < 0) return list
-  const last = main.findLastIndex(l => l.name || l.text.trim())
+  const last = there.findLastIndex(l => l.name || l.text.trim())
   const line = `${by} ${name}`
-  if (last < 0) return [line, ...lines.map(l => l.text)].join('\n').trim()
-  const at = lines.indexOf(main[last]) + 1
+  if (last < 0) return (part === 'deck' ? [line, ...lines.map(l => l.text)] : [list.trimEnd(), '', 'Sideboard', line]).join('\n').trim()
+  const at = lines.indexOf(there[last]) + 1
   return lines.map(l => l.text).toSpliced(at, 0, line).join('\n')
 }

@@ -10,6 +10,7 @@ import { autoChoice, choiceOf, defaults, fighters, kindOf, objectOf, placeOf, sh
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
+import { Sideboarding } from './sideboard.js'
 import { soundOf } from './sounds.js'
 
 await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
@@ -196,10 +197,12 @@ assert.equal((await readyDecks(packs.real, 'sixty_card'))[0].name, packs.real.ea
   assert.equal(cardsIn(plain, 'Shock'), 2)
   assert.equal(withCard(plain, 'Shock', 3), plain.replace('1 Shock', '4 Shock'))
   assert.equal(withCard(plain, 'Opt', 1), plain.replace('1 Shock\n', '1 Shock\n1 Opt\n'))
-  // First those of the main deck go, then the others.
+  // Those of the sideboard go by themselves.
   const fewer = withCard(plain, 'Shock', -1)
   assert.equal(fewer, plain.replace('1 Shock\n', ''))
-  assert.equal(cardsIn(withCard(fewer, 'Shock', -1), 'Shock'), 0)
+  assert.equal(withCard(fewer, 'Shock', -1), fewer)
+  assert.equal(cardsIn(withCard(fewer, 'Shock', -1, 'sideboard'), 'Shock'), 0)
+  assert.equal(withCard(plain, 'Krenko, Mob Boss', -1).includes('Krenko'), false)
   assert.equal(withCard(plain, 'Opt', -1), plain)
   assert.equal(withCard('', 'Opt', 2), '2 Opt')
   assert.equal(withCard('4 Shock', 'Opt', 2), '4 Shock\n2 Opt')
@@ -437,7 +440,7 @@ await withCards(packs.real, async () => {
   assert.equal(two.ending, null)
   await two.concede()
   assert.deepEqual(two.ending, {
-    title: 'Ben wins', why: 'You gave up before the first turn.', over: true,
+    head: 'The game is over', title: 'Ben wins', why: 'You gave up before the first turn.', over: true,
     players: [{ seat: 0, name: 'Ann', life: 20, lost: true, words: 'gave up before the first turn' }, { seat: 1, name: 'Ben', life: 20, lost: false, words: 'won' }],
   })
   assert(two.log.includes('Ann gave up'))
@@ -880,6 +883,133 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   const quiet = new Table(engine, setup, { delay: 0 }, () => { draws++ }, { 1: slowly })
   await quiet.run()
   assert.equal(draws, 0)
+}
+
+// Matches of several games, with sideboarding in between.
+{
+  engine.useCards()
+  const list = '36 Forest\n24 Timber Bear\n\nSideboard\n4 Trampling Boar\n2 Forest'
+  const deck = JSON.parse(engine.parseDeck(list))
+  const seats = [{ name: 'Ann', deck }, { name: 'Ben', deck, bot: 'rules' }]
+  const setup = { format: 'open', seed: 3, best_of: 3, seats }
+  const open = (more = {}, record = null, guests = {}) => new Table(engine, { ...setup, ...more }, { ...defaults, delay: 0, hits: false }, () => {}, guests, record)
+  /** Plays the game to its end and says who won it. */
+  const finish = async table => {
+    const { game } = table.match
+    for (let i = 0; !table.ending; i++) {
+      assert(i < 3000 && table.match.game === game)
+      const { options } = table.state.decision
+      await table.choose(options.find(o => o.choice.play_land) ?? options[i % 3] ?? options[0])
+      assert.equal(table.error, null)
+    }
+    return table.state.view.result.won
+  }
+
+  const table = open()
+  await table.run()
+  assert.deepEqual([table.match.game, table.match.wins, table.between, table.nextIsMine, table.ending], [1, [0, 0], null, false, null])
+  assert.equal(table.log[0], '--- Game 1 ---')
+  const first = await finish(table)
+  const you = won => (won === 0 ? 'You' : 'Ben')
+  const s = won => (won === 0 ? '' : 's')
+  assert.equal(table.ending.title, `${you(first)} win${s(first)} game 1${first ? '' : '!'}`)
+  assert(table.ending.why.endsWith(`${you(first)} lead${s(first)} 1 to 0 in the best of three. ${you(1 - first)} choose${s(1 - first)} who begins game 2.`), table.ending.why)
+  assert.deepEqual([table.ending.next, table.ending.over, table.nextIsMine, table.myTurnToChoose], [true, true, true, false])
+  assert.equal(table.skipOption, undefined)
+
+  // The window for it, without a page.
+  const side = new Sideboarding(table.between, name => JSON.parse(engine.card(name)))
+  assert(side.possible && !side.changed)
+  assert.deepEqual(side.rows('main').map(g => [g.label, ...g.cards.map(c => [c.name, c.n, c.by])]), [['Creatures', ['Timber Bear', 24, 0]], ['Lands', ['Forest', 36, 0]]])
+  for (let i = 0; i < 4; i++) assert(side.move('Trampling Boar', 'sideboard'))
+  assert(!side.move('Trampling Boar', 'sideboard'))
+  side.move('Timber Bear', 'main')
+  assert(side.changed)
+  assert.deepEqual([side.size('main'), side.size('sideboard')], [63, 3])
+  assert.deepEqual(side.rows('sideboard').flatMap(g => g.cards.map(c => [c.name, c.n, c.by])).sort(), [['Forest', 2, 0], ['Timber Bear', 1, 1], ['Trampling Boar', 0, -4]])
+  assert.deepEqual(side.deck, { main: [['Forest', 36], ['Timber Bear', 23], ['Trampling Boar', 4]], sideboard: [['Forest', 2], ['Timber Bear', 1]] })
+
+  // What the rules don't allow changes nothing.
+  await table.nextGame({ main: [['Forest', 60]], sideboard: [] })
+  assert(table.error)
+  assert.deepEqual([table.match.game, table.nextIsMine], [1, true])
+
+  // The player can go away here and come back later.
+  const later = open({}, table.game.record())
+  await later.run()
+  assert.deepEqual([later.ending.title, later.nextIsMine, later.match], [table.ending.title, true, table.match])
+
+  await later.nextGame(side.deck)
+  assert.equal(later.error, null)
+  assert.deepEqual([later.match.game, later.ending, later.between, later.onward], [2, null, null, false])
+  assert(later.log.includes('--- Game 2 ---'))
+  assert.equal(later.state.view.players[0].sideboard_size, 3)
+  const kind = kindOf(later.state.decision)[0]
+  // The loser says who begins.
+  assert.equal(kind === 'first_turn', first === 1)
+  if (kind === 'first_turn') assert.deepEqual(later.state.decision.options.map(o => o.choice), [{ player: 0 }, { player: 1 }])
+  const second = await finish(later)
+  if (second !== first) {
+    assert(later.ending.why.includes('It is 1 to 1 in the best of three.'))
+    // Another game with the deck as it is now.
+    await later.nextGame()
+    assert.equal(later.state.view.players[0].sideboard_size, 3)
+    await finish(later)
+  }
+  const { result, wins } = later.match
+  assert.equal(Math.max(...wins), 2)
+  assert.deepEqual([later.ending.head, later.ending.title, later.ending.next], ['The match is over', `${you(result.won)} win${s(result.won)} the match${result.won ? '' : '!'}`, false])
+  assert(later.ending.why.endsWith(`${you(result.won)} won 2 to ${Math.min(...wins)}.`), later.ending.why)
+  assert(!later.nextIsMine)
+
+  // Giving up a game, and the match.
+  const short = open()
+  await short.run()
+  await short.concede()
+  assert.deepEqual([short.match.wins, short.match.result, short.nextIsMine], [[0, 1], null, true])
+  await short.nextGame()
+  assert.equal(kindOf(short.state.decision)[0], 'first_turn')
+  await short.concedeMatch()
+  assert.deepEqual([short.match.result, short.ending.title], [{ won: 1 }, 'Ben wins the match'])
+  const between = open()
+  await between.run()
+  await between.concede()
+  await between.concedeMatch()
+  assert.deepEqual([between.ending.why, between.ending.next], ['You gave up the match.', false])
+
+  // Whoever watches says when the next game begins. Guests are only asked within a game.
+  const asked = []
+  const guest = { choose: async update => { assert(update.decision); asked.push(update.match.game); return null } }
+  const watched = open({ seats: seats.map(s => ({ ...s, bot: 'rules' })) }, null, { 1: guest })
+  await watched.run()
+  for (let game = 1; !watched.match.result; game++) {
+    assert.deepEqual([watched.match.game, watched.nextIsMine], [game, true])
+    await watched.nextGame()
+    assert(watched.ending)
+  }
+  assert(asked.includes(2))
+
+  // A single game is as it always was.
+  const single = open({ best_of: 1 })
+  await single.run()
+  await single.concede()
+  assert.deepEqual([single.match, single.between, single.nextIsMine, single.ending.head], [null, null, false, 'The game is over'])
+
+  // Lists with a sideboard, as the search for cards changes them.
+  assert.deepEqual([cardsIn(list, 'Forest'), cardsIn(list, 'Forest', 'deck'), cardsIn(list, 'Forest', 'sideboard')], [38, 36, 2])
+  assert.equal(withCard(list, 'Forest', -1, 'sideboard'), list.replace('2 Forest', '1 Forest'))
+  assert.equal(withCard(list, 'Timber Bear', -1, 'sideboard'), list)
+  assert.equal(withCard(list, 'Trampling Boar', -1), list)
+  assert.equal(withCard(list, 'Timber Bear', 1, 'sideboard'), `${list}\n1 Timber Bear`)
+  assert.equal(withCard('4 Shock', 'Opt', 4, 'sideboard'), '4 Shock\n\nSideboard\n4 Opt')
+  assert.deepEqual(JSON.parse(engine.parseDeck(withCard('4 Forest', 'Timber Bear', 4, 'sideboard'))).sideboard, [['Timber Bear', 4]])
+  // Basic lands from outside, in Limited.
+  const limited = new Sideboarding({ deck: { main: [['Forest', 1]] }, original: { main: [['Forest', 1]] }, free_cards: ['Forest', 'Plains'] })
+  assert(limited.possible)
+  limited.add('Plains')
+  assert.deepEqual(limited.rows('sideboard'), [])
+  limited.move('Plains', 'main')
+  assert.deepEqual(limited.deck, { main: [['Forest', 1]], sideboard: [] })
 }
 
 assert(fought.attack > 10 && fought.block > 10, json(fought))
