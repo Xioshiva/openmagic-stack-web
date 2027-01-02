@@ -118,8 +118,9 @@ export function sideWindow({ side, game, hint, error, onGo, onBack, onMove, onPo
     return h(`section.${part}`, { 'aria-label': label },
       h('h3', {}, label, h('b', {}, side.size(part))),
       part === 'main' && side.free.length ? h('div.free', {}, side.free.map(name => h('button.quiet', { type: 'button', 'data-key': `side add ${name}`, onclick: () => { side.add(name); show(`side add ${name}`) } }, `+ ${name}`))) : null,
-      rows.length ? h('div.rows', {}, rows.map(({ label, cards }) => h('div.kind', {},
-        h('h4', {}, label, ` ${cards.reduce((n, c) => n + c.n, 0)}`), cards.map(c => row(part, c))))) : h('p.small', {}, 'Nothing.'))
+      // A heading stays in the same column as the first card below it.
+      rows.length ? h('div.rows', {}, rows.map(({ label, cards: [first, ...others] }) => h('div.kind', {},
+        h('div', {}, h('h4', {}, label, ` ${others.reduce((n, c) => n + c.n, first.n)}`), row(part, first)), others.map(c => row(part, c))))) : h('p.small', {}, 'Nothing.'))
   }
 
   /** key: the button that had the focus. */
