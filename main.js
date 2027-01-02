@@ -604,16 +604,22 @@ async function openDraft({ pack: id, set, ...kept }, names) {
     onPlay: async seat => play(
       await withCards(pack, () => drafting.setup(seat, { seed: byChance(), best_of: drafting.best_of, bot: JSON.parse(engine.bots())[0] })), id, undefined, null, null, null, { draft: drafting.id, seat }),
   })
-  if (pack.pictures) loadSet(JSON.parse(text), looks.pictures, () => page.drawSoon())
+  if (pack.pictures) loadSet(JSON.parse(text), () => drafting.state, looks.pictures, () => page.drawSoon())
 }
 
-/** Finds the pictures of a whole set, those of the cards that are on the page first. */
-async function loadSet({ code, sheets }, pictures, tell) {
-  const all = Object.values(sheets).flat()
-  const wanted = set => all.filter(name => !pictures.has(name)).map(name => ({ key: pictureKey({ name }), name, ...(set && { set }) }))
+/** Finds the pictures of a whole set, but first those of the cards that the player sees. draft(): what the engine says about the draft right now. */
+async function loadSet({ code, sheets }, draft, pictures, tell) {
+  const left = new Set(Object.values(sheets).flat())
+  const wanted = (names, set) => names.filter(name => !pictures.has(name)).map(name => ({ key: pictureKey({ name }), name, ...(set && { set }) }))
   try {
-    // Some cards in the packs are not from the set itself.
-    for (const set of [code, null]) await loadPictures({ cards: wanted(set), tokens: [] }, pictures, tell)
+    while (left.size) {
+      const { pack, pool = [] } = draft() ?? {}
+      const seen = [...pack ?? [], ...pool].map(c => c.name).filter(name => left.has(name))
+      const names = seen.length ? [...new Set(seen)] : [...left].slice(0, 75)
+      // Some cards in the packs are not from the set itself.
+      for (const set of [code, null]) await loadPictures({ cards: wanted(names, set), tokens: [] }, pictures, tell)
+      for (const name of names) left.delete(name)
+    }
   } catch (e) {
     console.warn('Not all card pictures:', e)
   }
@@ -672,6 +678,20 @@ class RoomCards {
   async pictures(list) {
     await ready
     return withCards(this.packs[0], () => comingUp(this.packs[0], [JSON.parse(engine.importDeck(list)).deck]))
+  }
+
+  /**
+   * What a draft of this set needs: resolves to a function that gives the definition of a card by its name. The pictures come
+   * into `pictures` later, and tell() says when.
+   */
+  async draft(set, pictures, tell) {
+    await ready
+    const [pack] = this.packs
+    const { named } = await withCards(pack, () => findLooks(pack))
+    const text = await pack.sets?.[set]?.load()
+    if (text && pack.pictures) loadSet(JSON.parse(text), () => this.online.draft, pictures, tell)
+    // The server can know cards that this page does not.
+    return name => named(name) ?? { name, types: [] }
   }
 
   /** What the words on a card mean. */

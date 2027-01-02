@@ -1,6 +1,6 @@
 // The pages of a draft: taking cards, building the deck, and choosing whom to play against.
 // draft.js knows what is allowed, this file only draws it.
-import { addLands, curve, DECK } from './draft.js'
+import { addLands, curve, DECK, listOf } from './draft.js'
 import { ask, h, pictureKey, printedColor, symbols, termList } from './view.js'
 
 /** Here a card opens large before it is taken. The same condition as in style.css. */
@@ -17,21 +17,24 @@ const cards = n => `${n} ${n === 1 ? 'card' : 'cards'}`
 
 export class DraftPage {
   /**
-   * drafting: see draft.js. title: the name of the set.
+   * drafting: see Drafting in draft.js. What it is asked to do may take a while. title: the name of the set.
    * cardOf(name): the engine's definition of a card. explain(text): what the words on it mean, as [{name, text}].
    * pictures: a Map from names to {url, artist}, which can still grow. Call `drawSoon` then.
    * onChange(): something to store. onPlay(seat): starts a match against this bot, and can throw.
    * running(): the seat of the bot in a match of this draft that is not over, or null. onGoOn(): goes on with it, and can throw.
-   * onLeave(), onNew(): what the buttons do.
+   * onLeave(), onNew(): what the buttons do. Without onLeave there is no such button. leave: what it is called.
+   * say(error): what the player reads when something did not work.
    */
   constructor(root, options) {
-    Object.assign(this, options, { root })
-    /** The place of the card in the pack that the player has in mind, and of the one that a bot would take. */
-    this.chosen = this.hinted = null
     /** Whether the player still works on a deck that is there already. */
     this.changing = false
+    Object.assign(this, { leave: 'Leave', say: e => e.message }, options, { root })
+    /** The place of the card in the pack that the player has in mind, and of the one that a bot would take. */
+    this.chosen = this.hinted = null
     /** The decks before each change that the player made here. */
     this.earlier = []
+    /** Whether a pick or a deck is on its way. */
+    this.busy = false
     /** When this pack came. */
     this.opened = -CALM
     this.preview = h('div.preview', { 'aria-live': 'polite' })
@@ -49,11 +52,25 @@ export class DraftPage {
     this.later = setTimeout(() => { if (this.page?.isConnected && !this.starting && !document.querySelector('dialog[open]')) this.draw() }, 100)
   }
 
+  /** What has to be drawn anew once it is different. */
+  get mark() {
+    const { revision, stage, pack } = this.drafting.state
+    return [revision, stage, Boolean(pack)].join()
+  }
+
+  /** In a draft with others, something happened. Draws only if it changes what this player sees. */
+  news() {
+    if (this.busy || this.mark === this.drawn) return
+    if (this.drafting.state.stage === 'picking') this.forget()
+    this.draw()
+  }
+
   draw() {
-    const { stage } = this.drafting.state
+    const { stage, deck } = this.drafting.state
+    this.drawn = this.mark
     const key = this.page?.contains(document.activeElement) ? document.activeElement.dataset.key : null
     const scrolled = this.page?.querySelector('.scrolls')?.scrollTop ?? 0
-    const page = stage === 'picking' ? this.picking() : stage === 'done' && !this.changing ? this.ready() : this.building()
+    const page = stage === 'picking' ? this.picking() : deck && !this.changing ? this.ready() : this.building()
     this.root.replaceChildren(page)
     this.page = page
     const scrolls = page.querySelector('.scrolls')
@@ -63,7 +80,7 @@ export class DraftPage {
 
   bar(where, ...buttons) {
     return h('header.draft-bar', {}, h('h1', {}, this.title), h('p', { role: 'status' }, where),
-      h('div.buttons', {}, buttons, h('button.quiet', { type: 'button', 'data-key': 'leave', onclick: this.onLeave }, 'Leave')))
+      h('div.buttons', {}, buttons, this.onLeave ? h('button.quiet', { type: 'button', 'data-key': 'leave', onclick: this.onLeave }, this.leave) : null))
   }
 
   // ---- Cards ----
@@ -119,7 +136,11 @@ export class DraftPage {
 
   picking() {
     const { round, rounds, pick, passes_to, seats, pack, pool } = this.drafting.state
-    if (!pack) return h('div.draft', {}, this.bar('Waiting for the next pack…'))
+    const own = h('section.pool', { 'aria-label': 'Your cards' }, h('h2', {}, `Your cards: ${pool.length}`), this.columns(pool))
+    if (!pack) {
+      this.lookAt(this.looked)
+      return h('div.draft', {}, this.bar(this.waiting), h('div.scrolls', {}, own), h('aside', {}, this.preview))
+    }
     const places = pack.map((c, i) => ({ ...c, i })).sort((a, b) => (order[a.sheet] ?? 3) - (order[b.sheet] ?? 3) || a.i - b.i)
     const { name } = pack[this.chosen] ?? {}
     const take = h('button.main.take', { type: 'button', 'data-key': 'take', disabled: !name, onclick: () => this.take(this.chosen) }, name ? `Take ${name}` : 'Choose a card')
@@ -128,8 +149,9 @@ export class DraftPage {
     return h('div.draft', {},
       this.bar(`Pack ${round} of ${rounds}, card ${pick} of ${pick + pack.length - 1}. ${pack.length > 1 ? `The rest goes ${round % 2 ? 'left' : 'right'}, to ${seats[passes_to].name}.` : ''}`, take, hint),
       h('div.scrolls', {},
+        this.problem ? h('p.problem', { role: 'alert' }, this.problem) : null,
         h('div.pack', { role: 'group', 'aria-label': 'The cards in this pack' }, places.map(c => this.toTake(c))),
-        h('section.pool', { 'aria-label': 'Your cards' }, h('h2', {}, `Your cards: ${pool.length}`), this.columns(pool))),
+        own),
       h('aside', {}, this.preview))
   }
 
@@ -143,18 +165,32 @@ export class DraftPage {
       h('small', {}, groups[sheet] ?? title(sheet), i === this.hinted ? h('b', {}, 'A bot takes this') : null))
   }
 
-  hint() {
-    this.hinted = this.drafting.advice
+  /** What the player reads while there is no pack for them. */
+  get waiting() {
+    return 'Waiting for the next pack…'
+  }
+
+  async hint() {
+    const { mark } = this
+    try {
+      const card = await this.drafting.advice
+      // Meanwhile it can be another pack.
+      if (this.mark !== mark) return
+      this.hinted = card
+      this.problem = ''
+    } catch (e) {
+      this.problem = this.say(e)
+    }
     this.draw()
-    this.page.querySelector(`[data-key="pack ${this.hinted}"]`).parentElement.scrollIntoView({ block: 'nearest' })
+    this.page.querySelector(`[data-key="pack ${this.hinted}"]`)?.parentElement.scrollIntoView({ block: 'nearest' })
   }
 
   /** A first click chooses a card, and a second one takes it. */
   async click(i) {
     if (performance.now() - this.opened < CALM) return
-    const { pack } = this.drafting.state
+    const { mark } = this
     if (this.small) {
-      if (await this.read(pack[i].name, [['Take it', true]]) && this.drafting.state.pack === pack) this.take(i)
+      if (await this.read(this.drafting.state.pack[i].name, [['Take it', true]]) && this.mark === mark) this.take(i)
     } else if (this.chosen === i) this.take(i)
     else {
       this.chosen = i
@@ -162,10 +198,23 @@ export class DraftPage {
     }
   }
 
-  take(i) {
-    this.drafting.pick(i)
+  /** For another pack. */
+  forget() {
     this.chosen = this.hinted = null
     this.opened = performance.now()
+  }
+
+  async take(i) {
+    if (this.busy) return
+    this.busy = true
+    try {
+      await this.drafting.pick(i)
+      this.problem = ''
+      this.forget()
+    } catch (e) {
+      this.problem = this.say(e)
+    }
+    this.busy = false
     this.onChange()
     this.draw()
     this.page.querySelector('.scrolls')?.scrollTo(0, 0)
@@ -205,7 +254,7 @@ export class DraftPage {
         h('button.main.take', { type: 'button', 'data-key': 'done', disabled: size < DECK, onclick: () => this.finish() }, 'Play with this deck')),
       h('div.scrolls', {},
         h('div.fields', {},
-          button('suggest', 'Build it for me', () => drafting.take(side, drafting.suggestion), { title: 'The deck that a bot would build out of your cards. You can change it afterwards' }),
+          button('suggest', 'Build it for me', async () => drafting.take(side, await drafting.suggestion), { title: 'The deck that a bot would build out of your cards. You can change it afterwards' }),
           button('lands', 'Add the lands', () => addLands(side, cardOf) || (size < DECK ? 'Choose your other cards first, so that it is clear which lands they need.' : `There are ${DECK} other cards already, so there is no room for lands.`),
             { title: `Basic lands up to ${DECK} cards, in the colours that your cards need` }),
           button('clear', 'Take everything out', () => side.reset(), { disabled: !size }),
@@ -217,10 +266,15 @@ export class DraftPage {
   }
 
   /** Changes the deck and stores it. work(): does it, and can return the words for why nothing is different. */
-  change(work) {
+  async change(work) {
     const before = this.side.deck
-    const said = work()
-    this.problem = typeof said === 'string' ? said : ''
+    try {
+      const said = await work()
+      this.problem = typeof said === 'string' ? said : ''
+    } catch (e) {
+      this.problem = this.say(e)
+    }
+    if (!this.side) return
     if (JSON.stringify(before) !== JSON.stringify(this.side.deck)) {
       this.earlier.push(before)
       this.remember()
@@ -253,12 +307,16 @@ export class DraftPage {
       rows.length ? h('div.rows', {}, rows.map(g => h('div.kind', {}, h('div', {}, h('h4', {}, `${g.label} ${g.cards.reduce((n, c) => n + c.n, 0)}`), row(g.cards[0])), g.cards.slice(1).map(row)))) : h('p.small', {}, 'Nothing.'))
   }
 
-  finish() {
+  async finish() {
+    if (this.busy) return
+    this.busy = true
     try {
-      this.drafting.play(this.side.deck)
+      await this.drafting.play(this.side.deck)
     } catch (e) {
-      this.problem = e.message
+      this.problem = this.say(e)
       return this.draw()
+    } finally {
+      this.busy = false
     }
     this.side = null
     this.problem = ''
@@ -294,16 +352,23 @@ export class DraftPage {
     }
     const won = others.filter(o => o.result === 'won').length
     const played = others.filter(o => o.result).length
-    const list = `${deck.main.map(([name, n]) => `${n} ${name}`).join('\n')}\n\nSideboard\n${(deck.sideboard ?? []).map(([name, n]) => `${n} ${name}`).join('\n')}`
     return h('div.start.draft-ready', {}, h('h1', {}, this.title),
       h('p', {}, played ? `You have beaten ${won} of ${others.length}. ` : 'Your deck is ready. ', 'The bots play with what they took themselves.'),
       h('label', {}, 'Match ', length),
       h('ul.rivals', {}, others.map(o => h(`li${o.result ? `.${o.result}` : ''}`, {}, h('strong', {}, o.name), h('span', {}, o === running ? 'Not over yet' : words[o.result] ?? 'Not played yet'), go(o)))),
       h('p.problem', { role: 'alert' }, this.problem ?? ''),
-      h('details.more', {}, h('summary', {}, 'Your deck as a list'), h('textarea', { rows: 14, readOnly: true, 'aria-label': 'Your deck as a list', value: list })),
+      this.list(deck),
       h('div.buttons', {},
-        h('button.quiet', { type: 'button', 'data-key': 'change', onclick: () => { this.changing = true; this.side = null; this.problem = ''; this.draw() } }, 'Change my deck'),
+        this.toChange(),
         h('button.quiet', { type: 'button', onclick: this.onLeave }, 'Leave'),
         h('button.quiet', { type: 'button', onclick: this.onNew }, 'New draft')))
+  }
+
+  list(deck) {
+    return h('details.more', {}, h('summary', {}, 'Your deck as a list'), h('textarea', { rows: 14, readOnly: true, 'aria-label': 'Your deck as a list', value: listOf(deck) }))
+  }
+
+  toChange() {
+    return h('button.quiet', { type: 'button', 'data-key': 'change', onclick: () => { this.changing = true; this.side = null; this.problem = ''; this.draw() } }, 'Change my deck')
   }
 }

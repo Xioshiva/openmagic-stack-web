@@ -1,5 +1,5 @@
 // A booster draft against bots: packs, picks, the deck, and how the games with it went.
-// Knows nothing about the page. draft-page.js draws it.
+// Knows nothing about the page. draft-page.js draws it. online-draft.js is the one with others.
 import { Sideboarding, worth } from './sideboard.js'
 
 /** How many cards a deck has if nobody wants more. */
@@ -8,19 +8,46 @@ export const DECK = 40
 const count = list => list.reduce((n, [, m]) => n + m, 0)
 const basics = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' }
 
-export class Drafting {
+/** What a player does with the cards from a draft, wherever that is. `state` is a message of the engine, see "Messages" in engine/docs/DRAFT.md. */
+export class Building {
+  /** The deck that the player works on, {main, sideboard}, or null. */
+  unfinished = null
+
+  /**
+   * The cards of the player, to divide them into deck and sideboard, see sideboard.js. They begin
+   * in the sideboard, or where the player had them the last time.
+   * cardOf(name): the engine's definition of a card.
+   */
+  building(cardOf) {
+    const { pool, deck, free_cards: free } = this.state
+    // Everybody has as many basic lands as they like, so it doesn't matter who took one.
+    const all = new Map()
+    for (const { name } of pool) if (!free.includes(name)) all.set(name, (all.get(name) ?? 0) + 1)
+    const side = new Sideboarding({ original: { sideboard: [...all] }, free_cards: free, deck: { sideboard: [...all] } }, cardOf)
+    if (this.unfinished ?? deck) this.take(side, this.unfinished ?? deck)
+    return side
+  }
+
+  /** Puts a whole deck of the engine where the player builds theirs. */
+  take(side, { main, sideboard = [] }) {
+    side.take({ main, sideboard: sideboard.filter(([name]) => !side.free.includes(name)) })
+  }
+}
+
+/** A draft in the engine of this page. */
+export class Drafting extends Building {
   /**
    * engine: the module of rules_wasm. kept: what `keep` gave, to go on with it.
    * Otherwise a new draft begins with `set`, the text of a set file of the engine, `names` of the
    * seats, the player's first, and `seed`, a text with digits.
    */
   constructor(engine, { kept, set, names, seed, rounds = 3 }) {
+    super()
     this.seat = 0
     /** Which bot somebody has played against, and who won: {seat: 'won' | 'lost' | 'drawn'}. */
     this.games = { ...kept?.games }
     /** How long the last match was, for the next one: one game, or the best of three. */
     this.best_of = kept?.best_of ?? 1
-    /** The deck that the player works on, {main, sideboard}, or null. */
     this.unfinished = kept?.unfinished ?? null
     /** Which draft it is, because the player can begin another one before the games of this one are over. */
     this.id = kept?.id ?? String(seed)
@@ -66,26 +93,6 @@ export class Drafting {
 
   // ---- The deck ----
 
-  /**
-   * The cards of the player, to divide them into deck and sideboard, see sideboard.js. They begin
-   * in the sideboard, or where the player had them the last time.
-   * cardOf(name): the engine's definition of a card.
-   */
-  building(cardOf) {
-    const { pool, deck, free_cards: free } = this.state
-    // Everybody has as many basic lands as they like, so it doesn't matter who took one.
-    const all = new Map()
-    for (const { name } of pool) if (!free.includes(name)) all.set(name, (all.get(name) ?? 0) + 1)
-    const side = new Sideboarding({ original: { sideboard: [...all] }, free_cards: free, deck: { sideboard: [...all] } }, cardOf)
-    if (this.unfinished ?? deck) this.take(side, this.unfinished ?? deck)
-    return side
-  }
-
-  /** Puts a whole deck of the engine where the player builds theirs. */
-  take(side, { main, sideboard = [] }) {
-    side.take({ main, sideboard: sideboard.filter(([name]) => !side.free.includes(name)) })
-  }
-
   /** The deck that a bot would build out of these cards. */
   get suggestion() {
     return this.ask({ type: 'ask_bot' }).deck
@@ -104,6 +111,11 @@ export class Drafting {
     return { format: 'limited', seed, best_of, seats: [{ name: seats[0].name, deck: deck(0) }, { name: seats[seat].name, deck: deck(seat), bot }] }
   }
 }
+
+const lines = cards => cards.map(([name, n]) => `${n} ${name}`).join('\n')
+
+/** A deck as a list that people can read, and the engine, too. */
+export const listOf = ({ main, sideboard = [] }) => `${lines(main)}${sideboard.length ? `\n\nSideboard\n${lines(sideboard)}` : ''}`
 
 /** How many symbols of each colour the costs of these cards have: {W: 3, …}. cards: [[name, n]]. */
 export function symbolsIn(cards, cardOf) {

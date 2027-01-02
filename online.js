@@ -66,12 +66,14 @@ const isNext = v => isObject(v) && isList(v.ready, r => typeof r === 'boolean') 
 const isAfter = v => isObject(v) && isNumber(v.left) && [v.hand, v.next].every(c => c === undefined || isList(c, isNumber))
 const isMatch = v => isObject(v) && isNumber(v.best_of) && isNumber(v.game) && isList(v.wins, isNumber) && Array.isArray(v.results)
   && (v.next === null || isNext(v.next))
+const isCard = v => isObject(v) && isText(v.name) && isText(v.sheet)
+const isPlace = v => v === null || isNumber(v)
 
 /** What the messages must look like so that nothing here or in a page trips over them. */
 const shapes = {
   welcome: m => isList(m.formats, f => isObject(f) && isText(f.id) && isText(f.name)) && isList(m.bots, isText),
   seated: m => isText(m.room) && isText(m.token) && isNumber(m.seat),
-  room: m => isText(m.room) && ['lobby', 'playing', 'over'].includes(m.phase) && isObject(m.options) && isNumber(m.game)
+  room: m => isText(m.room) && ['lobby', 'drafting', 'playing', 'over'].includes(m.phase) && isObject(m.options) && isNumber(m.game)
     && isList(m.seats, isSeat) && (m.you === null || isNumber(m.you) && m.you < m.seats.length) && isNumber(m.host),
   update: m => isNumber(m.game) && isNumber(m.revision) && isNumber(m.seat) && isList(m.names, isText) && isNumber(m.seen)
     && isList(m.events, isObject) && m.events.length <= m.seen && isObject(m.view) && isList(m.view.players, isObject)
@@ -79,6 +81,11 @@ const shapes = {
     && (!m.match || isMatch(m.match))
     && (m.after === undefined || isList(m.after, isAfter))
     && (!m.clock || isObject(m.clock) && isList(m.clock.reserve_ms, isNumber) && isNumber(m.clock.free_ms)),
+  draft: m => isNumber(m.seat) && isNumber(m.revision) && ['picking', 'building', 'done'].includes(m.stage) && isNumber(m.round) && isNumber(m.rounds)
+    && isPlace(m.pick) && isPlace(m.passes_to) && isList(m.seats, s => isObject(s) && isText(s.name) && isNumber(s.cards) && isNumber(s.packs))
+    && m.seat < m.seats.length && (m.pack === null || isList(m.pack, isCard)) && isList(m.pool, isCard) && (m.deck === null || isDeck(m.deck))
+    && isList(m.free_cards, isText),
+  draft_advice: m => isNumber(m.id) && isPlace(m.card) && (m.deck === null || isDeck(m.deck)),
   done: m => isNumber(m.id) && (m.notes === undefined || isList(m.notes, isText)),
   error: m => isText(m.code) && isText(m.message),
   said: m => isNumber(m.seat) && isText(m.name) && isText(m.text),
@@ -141,6 +148,7 @@ export class Online {
     this.welcome = null
     this.room = null
     this.update = null
+    this.draft = null
     /** The chat since we have the seat, with the last lines before that. */
     this.chat = []
     /** What gets our seat back: {address, room, token}. The token is a secret. The number is in `room.you`. */
@@ -164,6 +172,7 @@ export class Online {
    * many events the server left out before them, and `undone` how many we had that never
    * happened, because the server lost them in a crash. In a match of several games, `match.game` tells
    * which one it is about, and there are only events of that one.
+   * draft: as the server sent it. `this.draft` is null again once everybody's cards are forgotten.
    * problem: an error that belongs to no request, {code, message}.
    * bye: the server ended the connection, {code, message}.
    */
@@ -286,6 +295,26 @@ export class Online {
    */
   sideboard(lists) {
     return this.request('sideboard', lists && { main: lists.main ?? [], sideboard: lists.sideboard ?? [] })
+  }
+
+  /** In a draft: takes the card at this place of `draft.pack`. */
+  pick(card) {
+    return this.request('pick', { revision: this.draft?.revision ?? 0, card })
+  }
+
+  /** After all cards are taken: I play with this main deck, [[name, number], ...]. The rest is the sideboard. */
+  draftDeck(main) {
+    return this.request('draft_deck', { main })
+  }
+
+  /** What a bot would do in our place: `card` is a place in `draft.pack`, or `deck` has a `main`. Both can be null. */
+  draftAdvice() {
+    return this.request('draft_advice')
+  }
+
+  /** The host wants another draft, perhaps with other players. */
+  draftAgain() {
+    return this.request('draft_again')
   }
 
   /** The record of the last game or match, for replays. */
@@ -460,6 +489,7 @@ export class Online {
         // Only programs without a seat belong nowhere.
         if (m.you === null && this.seated) return
         this.room = m
+        if (m.phase !== 'drafting' && !m.drafted) this.draft = null
         return this.emit('room', m)
       case 'done': return this.settle(m.id, r => r.resolve(r.answer ?? (m.notes && { notes: m.notes })))
       case 'error': {
@@ -473,11 +503,14 @@ export class Online {
         if (request) request.answer = m
         return
       }
-      case 'payment': case 'fight_foreseen': {
+      case 'payment': case 'fight_foreseen': case 'draft_advice': {
         const request = this.pending.get(m.id)
         if (request) request.answer = m
         return
       }
+      case 'draft':
+        this.draft = m
+        return this.emit('draft', m)
       case 'said':
         this.chat = [...this.chat.slice(-199), m]
         return this.emit('said', m)

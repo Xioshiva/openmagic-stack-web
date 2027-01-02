@@ -69,12 +69,13 @@ const listed = names => new Intl.ListFormat('en').format(names)
 
 /** A way back to each of these seats, see `keptSeats`. onBack(seat) goes there. `forget`: whether the player can also give one up. */
 export const waysBack = (seats, onBack, forget = true) => seats.map(seat => {
-  const { playing, others, name, room } = seat
+  const { playing, drafting, others, name, room } = seat
+  const what = drafting ? 'draft' : 'game'
   const people = others.length ? ` with ${listed(others)}` : ''
   const box = h('section.kept.seat', { 'aria-label': `Room ${room}` },
-    h('p', {}, h('strong', {}, playing ? `Your game${people} is not over.` : `You have a seat in the room${people}.`), ` You are ${name} in room ${room}.`),
+    h('p', {}, h('strong', {}, playing ? `Your ${what}${people} is not over.` : `You have a seat in the room${people}.`), ` You are ${name} in room ${room}.`),
     h('div.buttons', {},
-      h('button.main', { type: 'button', onclick: () => onBack(seat) }, playing ? 'Back to the game' : 'Back to the room'),
+      h('button.main', { type: 'button', onclick: () => onBack(seat) }, playing ? `Back to the ${what}` : 'Back to the room'),
       forget && h('button.quiet', { type: 'button', onclick: () => { dropSeat(seat); box.remove() } }, 'Forget it')))
   return box
 })
@@ -203,8 +204,9 @@ export class Lobby {
   /**
    * parts: elements that the lobby shows, and that live longer: {chat, voice}. cards: see RoomCards in main.js.
    * onDeck(list): called when the player has given their deck to the server, or one to a bot.
+   * onDraft(): the player wants to change the deck that they have from a draft.
    */
-  constructor(online, { chat, voice, cards, onLeave, onDeck }) {
+  constructor(online, { chat, voice, cards, onLeave, onDeck, onDraft }) {
     this.online = online
     this.cards = cards
     this.onDeck = onDeck
@@ -219,18 +221,30 @@ export class Lobby {
     this.botDeck = select('bot-deck', { 'aria-label': "The bot's deck" })
     this.addBot = h('button', { type: 'button', onclick: () => this.putBot() }, 'Add a bot')
     this.bots = h('div.fields', {}, this.addBot, h('label', {}, 'with ', this.botDeck))
+    /** What can be drafted here, {code, name}. An older server knows no drafts. */
+    this.sets = online.can('draft') ? welcome.sets ?? [] : []
 
     this.deck = new DeckField({
       label: 'Your deck', name: 'deck', rows: 9, own: saved('online-deck')?.own ?? '',
       read: text => cards.read(text, online.room.options.format), onChange: () => this.changeDeck(),
       find: deck => cards.search(online.room.options.format, deck),
     })
+    this.ownDeck = h('div.own-deck', {}, this.deck.list, this.deck.finder, this.deck.led, this.deck.told)
+    /** What stands there instead if the decks come from a draft. */
+    this.plan = h('p')
+    this.change = h('button.quiet', { type: 'button', onclick: onDraft }, 'Change my deck')
+    this.again = h('button.quiet', { type: 'button', onclick: () => this.draftAgain() }, 'Draft again')
     this.problems = h('ul.problem', { role: 'alert' })
     this.ready = h('button', { type: 'button', onclick: () => this.getReady() })
 
     const change = key => e => this.setOptions({ [key]: JSON.parse(e.target.value) })
     this.format = select('format', { onchange: change('format') })
     this.format.append(...welcome.formats.map(f => h('option', { value: JSON.stringify(f.id) }, f.name)))
+    this.draft = select('draft', { onchange: e => this.chooseDraft(JSON.parse(e.target.value)) })
+    this.table = select('draft-seats', {
+      onchange: e => this.setOptions({ draft: { ...online.room.options.draft, seats: JSON.parse(e.target.value) } }),
+      title: 'Bots take the seats of the draft that none of you has. They only draft, you play with each other',
+    })
     this.count = select('seats', { onchange: change('seats') })
     this.length = select('best_of', {
       onchange: change('best_of'),
@@ -243,6 +257,7 @@ export class Lobby {
     this.pace = select('pace', { onchange: change('pace_ms') })
     this.locked = h('input', { type: 'checkbox', name: 'locked', onchange: e => this.setOptions({ locked: e.target.checked }) })
     this.rules = h('fieldset', {}, h('legend', {}, 'Rules of this room'), h('div.fields', {},
+      this.sets.length ? h('label', {}, 'Decks ', this.draft) : null, h('label', {}, 'Around the table ', this.table),
       h('label', {}, 'Format ', this.format), h('label', {}, 'Seats ', this.count),
       h('label', {}, 'Match ', this.length), h('label', {}, 'Time limit ', this.clock),
       h('label', {}, 'Bots play ', this.pace), h('label', {}, this.locked, ' Nobody else can come in')))
@@ -259,7 +274,7 @@ export class Lobby {
           h('button.quiet', { type: 'button', onclick: onLeave }, 'Leave the room'))),
       h('div.main-part', {},
         h('section', {}, this.seats, this.bots),
-        h('fieldset', {}, h('legend', {}, 'Your deck'), h('div.fields', {}, this.deck.select, this.ready), this.problems, this.deck.list, this.deck.finder, this.deck.led, this.deck.told),
+        h('fieldset', {}, h('legend', {}, 'Your deck'), this.plan, h('div.fields', {}, this.deck.select, this.ready, this.change, this.again), this.problems, this.ownDeck),
         this.rules,
         h('div.fields.go', {}, this.start, this.waits), this.problem),
       h('aside', {}, chat, voice))
@@ -281,9 +296,16 @@ export class Lobby {
     this.seats.replaceChildren(...room.seats.map((s, i) => this.seat(s, i, room)))
     if (key) this.seats.querySelector(`[data-key="${CSS.escape(key)}"]`)?.focus()
 
-    this.bots.hidden = !host
+    const { drafted, options: { draft, format } } = room
+    // Nobody can join between a draft and the games after it.
+    this.bots.hidden = !host || Boolean(drafted)
     this.addBot.disabled = taken === room.seats.length
-    this.fillDecks(room.options.format)
+    this.botDeck.parentNode.hidden = this.deck.select.hidden = this.ownDeck.hidden = Boolean(draft)
+    this.plan.hidden = !draft
+    this.change.hidden = !drafted
+    this.again.hidden = !drafted || !host
+    if (draft) this.plan.textContent = this.planFor(draft, drafted)
+    else this.fillDecks(format)
     // Whoever starts the game is ready then.
     this.element.classList.toggle('guest', !host)
     this.ready.hidden = host
@@ -293,10 +315,19 @@ export class Lobby {
     this.start.hidden = !host
     this.start.disabled = this.beginning || taken < 2 || others.length > 0
     this.start.classList.toggle('main', !this.start.disabled)
-    this.waits.textContent = taken < 2 ? `A game needs two players. Wait for somebody${host ? ', or add a bot' : ''}.`
+    const next = draft && !drafted ? 'draft' : 'game'
+    this.start.textContent = `Start the ${next}`
+    this.waits.textContent = taken < 2 ? `A ${next} needs two players. Wait for somebody${host ? ', or add a bot' : ''}.`
       : others.length ? `Not ready yet: ${others.join(', ')}.`
       : host ? 'Everybody is ready.'
-      : first?.connected === false ? `${first.name} starts the game, but is not connected at the moment.` : `Waiting for ${first?.name} to start the game.`
+      : first?.connected === false ? `${first.name} starts the ${next}, but is not connected at the moment.` : `Waiting for ${first?.name} to start the ${next}.`
+  }
+
+  /** What becomes of the decks in a room that drafts. */
+  planFor({ set }, drafted) {
+    const name = this.sets.find(s => s.code === set)?.name ?? set
+    return drafted ? `You play with what you took in the draft of ${name}.`
+      : `You draft it: everybody opens three packs of ${name}, one after the other, takes a card and passes the rest on. Then you build a deck of 40 cards from what you took, and play with it.`
   }
 
   seat(s, i, room) {
@@ -309,7 +340,7 @@ export class Lobby {
     }
     return h('li', {}, who,
       i === room.you ? h('span.small', {}, 'you') : null, i === room.host ? h('span.small', {}, 'host') : null, signsOf(s),
-      h('span.deck.small', {}, deck ?? (s.kind === 'player' && i !== room.host ? 'no deck yet' : '')),
+      h('span.deck.small', {}, deck ?? (s.kind === 'player' && i !== room.host && !room.options.draft ? 'no deck yet' : '')),
       s.kind === 'player' && i !== room.host ? h(`span.state${s.ready ? '.yes' : ''}`, {}, s.ready ? 'ready' : 'not ready') : null,
       host && i !== room.you && s.kind !== 'free' ? h('button.quiet', { type: 'button', 'data-key': `remove ${i}`, 'aria-label': `Remove ${s.name}`, onclick: remove }, 'Remove') : null)
   }
@@ -356,12 +387,7 @@ export class Lobby {
   async handIn() {
     this.problems.replaceChildren()
     try {
-      const { name, list } = await this.deck.take()
-      if (!list.trim()) throw new Error('write down your cards first, one line for each, such as "24 Forest"')
-      if (list !== this.sent) await this.online.request('deck', { list, name })
-      this.sent = list
-      save('online-deck', { name, list, own: this.deck.own })
-      this.onDeck(list)
+      if (!this.online.room.options.draft) await this.giveDeck()
       await this.online.request('ready', { ready: true })
       return true
     } catch (e) {
@@ -371,6 +397,15 @@ export class Lobby {
       this.problems.scrollIntoView({ block: 'nearest' })
       return false
     }
+  }
+
+  async giveDeck() {
+    const { name, list } = await this.deck.take()
+    if (!list.trim()) throw new Error('write down your cards first, one line for each, such as "24 Forest"')
+    if (list !== this.sent) await this.online.request('deck', { list, name })
+    this.sent = list
+    save('online-deck', { name, list, own: this.deck.own })
+    this.onDeck(list)
   }
 
   /** The host does both at once. */
@@ -384,6 +419,10 @@ export class Lobby {
   }
 
   async putBot() {
+    const { room, welcome } = this.online
+    const seat = room.seats.findIndex(s => s.kind === 'free')
+    // It drafts a deck of its own.
+    if (room.options.draft) return this.act('bot', { seat, bot: welcome.bots[0], list: '' })
     const { value } = this.botDeck
     const { decks } = this.deck
     let deck = decks[value]
@@ -393,8 +432,6 @@ export class Lobby {
       this.problems.replaceChildren(h('li', {}, e.message))
       return
     }
-    const { room, welcome } = this.online
-    const seat = room.seats.findIndex(s => s.kind === 'free')
     this.act('bot', { seat, bot: welcome.bots[0], list: deck.list })
     this.onDeck(deck.list)
     // The next one gets another deck.
@@ -407,6 +444,9 @@ export class Lobby {
     const format = this.deckRules
     this.rules.disabled = !host
     this.format.value = JSON.stringify(now.format)
+    // Drafts have a format of their own.
+    this.format.parentNode.hidden = Boolean(now.draft)
+    this.table.parentNode.hidden = !now.draft
     const fill = (select, pairs, value) => {
       const known = pairs.some(([, v]) => JSON.stringify(v) === JSON.stringify(value))
       select.replaceChildren(...(known ? pairs : [...pairs, ['special', value]]).map(([label, v]) => h('option', { value: JSON.stringify(v) }, `${label}`)))
@@ -415,6 +455,13 @@ export class Lobby {
     const most = Math.min(6, Number(format?.max_players) || 6)
     const counts = [2, 3, 4, 5, 6].filter(n => n <= most && n >= taken).map(n => [n, n])
     fill(this.count, counts, now.seats)
+    fill(this.draft, [['everybody brings one', null], ...this.sets.map(s => [`draft ${s.name}`, s.code])], now.draft?.set ?? null)
+    if (now.draft) fill(this.table, [2, 3, 4, 5, 6, 7, 8].filter(n => n >= taken).map(n => [n, n]), Math.max(now.draft.seats, taken))
+    // Otherwise all cards would be gone. "Draft again" asks first.
+    const drafted = Boolean(this.online.room.drafted)
+    this.draft.disabled = this.table.disabled = drafted
+    // Until then, nobody else can come in anyway.
+    this.count.parentNode.hidden = this.locked.parentNode.hidden = drafted
     // A match is for two players, and formats with commanders have no sideboards. An older server knows no matches.
     this.length.parentNode.hidden = !now.best_of || Boolean(format?.commander) || taken > 2
     fill(this.length, lengths, now.best_of ?? 1)
@@ -429,11 +476,23 @@ export class Lobby {
     const { room } = this.online
     // Only what changes: a best of three has two seats, and more seats end it, so the server has to know what was meant.
     if (await this.act('options', { options: change })) {
-      const { best_of: _, ...options } = { ...room.options, ...change, locked: false }
-      save('online-options', options)
+      const { best_of: _, draft, ...options } = { ...room.options, ...change, locked: false }
+      // Another server may not know drafts.
+      if (!draft) save('online-options', options)
     }
     // Shows again what is true, if it did not work.
     else this.update(this.online.room)
+  }
+
+  /** set: the code of what shall be drafted, or null if everybody brings a deck. */
+  chooseDraft(set) {
+    const { formats } = this.online.welcome
+    const before = saved('online-options')?.format
+    this.setOptions(set ? { draft: { set } } : { draft: null, format: formats.some(f => f.id === before) ? before : formats[0].id })
+  }
+
+  async draftAgain() {
+    if (await ask('Draft again?', 'Everybody\'s cards and decks from the last draft are gone then. Others can join before the next one.', [['Draft again', true]])) this.act('draft_again')
   }
 
   async act(type, fields) {

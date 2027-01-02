@@ -7,12 +7,13 @@ const PLACE = 'online-seat/'
 const DAY = 24 * 60 * 60 * 1000
 const texts = ['address', 'room', 'token', 'name']
 
-/** A server keeps games for 30 days. A room without one is only of use for a while. */
-const lasts = seat => Date.now() - seat.at < (seat.playing ? 30 : 1) * DAY
+/** A server keeps games for 30 days. A room without one is only of use for a while, unless the player has cards from a draft there. */
+const lasts = seat => Date.now() - seat.at < (seat.playing || seat.drafted ? 30 : 1) * DAY
 
 /**
- * All that may still be there, the newest first: {address, room, token, name, others, playing, at}. `others` are the names
- * of the other people, `playing` says whether a game was on, and the token is a secret between the player and the server.
+ * All that may still be there, the newest first: {address, room, token, name, others, playing, drafting, drafted, at}.
+ * `others` are the names of the other people, `playing` says whether a game or a draft was on, `drafting` that it was a
+ * draft, `drafted` that the player has cards from one, and the token is a secret between the player and the server.
  */
 export function keptSeats() {
   let places
