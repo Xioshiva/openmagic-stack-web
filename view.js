@@ -294,7 +294,8 @@ export class View {
     this.plain = []
     this.ordering = this.readOrder()
     this.sharing = this.readShares()
-    if (!table.myTurnToChoose || this.ordering || this.sharing) return
+    this.bottoming = table.toBottom
+    if (!table.myTurnToChoose || this.ordering || this.sharing || this.bottoming) return
     const add = (map, key, option) => map.set(key, [...(map.get(key) ?? []), option])
     const [kind] = kindOf(this.state.decision)
     for (const option of this.state.decision.options) {
@@ -446,11 +447,20 @@ export class View {
     const { view, decision, names } = this.state
     const [kind, info] = kindOf(decision)
     const name = id => this.nameOf(id)
+    if (this.bottoming) {
+      const { need, chosen } = this.bottoming
+      if (need > 1) return `Choose ${need} cards for the bottom of your library.${chosen.length ? ` You have ${chosen.length}. Click one again to take it back.` : ''}`
+      return chosen.length ? `${name(chosen[0])} goes to the bottom of your library. Click another card to change that.` : 'Choose the card that goes to the bottom of your library.'
+    }
     const spell = view.announcing?.name
     const forSpell = spell ? ` for ${spell}` : ''
     switch (kind) {
       case 'first_turn': return 'You choose who begins. Whoever does draws no card in their first turn.'
-      case 'mulligan': return info.taken ? `Keep this hand? Mulligans so far: ${info.taken}.` : 'Keep this hand?'
+      case 'mulligan': {
+        const cost = this.table.mulliganCost
+        const then = cost ? `If you do, you choose ${cost === 1 ? 'a card' : `${cost} cards`} for the bottom of your library.` : 'The first one is free.'
+        return info.taken ? `Keep this hand? Mulligans so far: ${info.taken}. ${then}` : 'Keep this hand?'
+      }
       case 'priority': {
         const top = view.stack.at(-1)
         if (top && top.controller !== view.viewer) {
@@ -878,7 +888,7 @@ export class View {
       // Whoever decides for somebody else plays their cards.
       const other = decision?.acts_for ?? null
       const cards = other === null ? view.hand : view.looking_at.filter(c => c.zone === 'hand' && c.owner === other)
-      const hand = h('div.hand', { 'aria-label': other === null ? 'Your hand' : `The hand of ${names[other]}` }, cards.map(c => this.card(c)))
+      const hand = h('div.hand', { 'aria-label': other === null ? 'Your hand' : `The hand of ${names[other]}` }, cards.map(c => this.card(c, this.bottomClick(c.id))))
       // The prompt comes last, so that it knows which cards are already on the page.
       const prompt = this.prompt()
       const lesson = this.guide?.lesson(this.table)
@@ -1019,10 +1029,12 @@ export class View {
     const picture = this.picture(card)
     const mine = card.now.controller === view.viewer
     const away = this.phasedOut(card)
-    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', options && 'can-act', away && 'away']
+    const down = this.bottoming?.chosen.includes(card.id)
+    const usable = options || (this.bottoming && onclick)
+    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', usable && 'can-act', away && 'away', down && 'leaving']
     const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty' && k !== 'defense')
     const onTable = card.zone === 'battlefield'
-    const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, away ? 'phased out' : null, card.damage ? `${card.damage} damage` : null]
+    const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, away ? 'phased out' : null, down ? 'goes to the bottom' : null, card.damage ? `${card.damage} damage` : null]
     const el = h(`button.${classes.filter(Boolean).join('.')}`, {
       'data-id': card.id,
       'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...state].filter(Boolean).join(', '),
@@ -1043,9 +1055,16 @@ export class View {
       h('span.text', {}, symbols(card.text)),
     ],
     counters.length ? h('span.marks', {}, counters.map(([k, n]) => h('i', { 'data-kind': counterColors[k] ?? 'grey', title: k }, n))) : null,
+    down ? h('span.where', {}, 'To the bottom') : null,
     onTable && card.damage ? h('span.hurt', { title: `${card.damage} damage` }, card.damage, h('span', {}, ' damage')) : null,
     (onTable || !picture) && stats(card) ? h(`b.stats${onTable && this.changed(card) ? '.changed' : ''}`, {}, stats(card)) : null)
     return el
+  }
+
+  /** What a click on this card of the hand does while the player chooses some for the bottom of their library, if anything. */
+  bottomClick(id) {
+    const { need, chosen } = this.bottoming ?? {}
+    return chosen && (need === 1 || chosen.length < need || chosen.includes(id)) ? () => this.table.toggleBottom(id) : undefined
   }
 
   /** Drag a card from the hand to the table to use it. */
@@ -1327,8 +1346,8 @@ export class View {
     const [kind] = kindOf(this.state.decision)
     // Of several amounts of damage, the first one is what most would do, and most like to begin.
     const main = this.plain.find(o => ['pass', 'done', 'auto_pay', 'keep', 'yes'].includes(o.choice)) ?? (['assign_damage', 'first_turn'].includes(kind) ? this.plain[0] : null)
-    const buttons = this.sharing ? this.shareButtons() : table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
-      h(`button${o === main ? '.main' : ''}`, { onclick: () => table.choose(o) }, symbols(this.label(o))))
+    const buttons = this.bottoming ? this.bottomButtons() : this.sharing ? this.shareButtons() : table.fightAsked ? this.fightButtons() : this.plain.length > MANY ? [this.searchField()] : this.plain.map(o =>
+      h(`button${o === main ? '.main' : ''}`, { onclick: () => (o.choice === 'keep' ? table.keepHand() : table.choose(o)) }, symbols(this.label(o))))
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
       buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, view.active === view.viewer ? 'End turn' : 'Skip to next turn'))
     }
@@ -1384,6 +1403,15 @@ export class View {
       h('ul', {}, players.map(({ seat, name, life, lost, words, wins }) => h(`li${lost ? '.lost' : ''}`, {},
         h(`strong.p${seat}`, {}, name), h('span', {}, wins === undefined || next ? `${life} life` : games(wins)), h('span', {}, words)))),
       h('div.buttons', {}, over || !this.table.online ? this.nextButtons() : null, look))
+  }
+
+  /** A mulligan ends when the player says so, and not with a click on a card. */
+  bottomButtons() {
+    const { need, chosen, back } = this.bottoming
+    return [
+      h('button.main', { onclick: () => this.table.endMulligan(), disabled: chosen.length < need, 'data-key': 'end mulligan' }, 'End mulligan'),
+      back ? h('button.quiet', { onclick: () => this.table.unkeep(), title: 'To look at the whole hand again, or to take another mulligan' }, 'Back') : null,
+    ]
   }
 
   /** Nobody fights before the player presses the first one of these. */

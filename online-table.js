@@ -75,6 +75,12 @@ export class OnlineTable extends AnyTable {
     return room.seats[room.you]
   }
 
+  /** See Table in game.js. */
+  get freeMulligan() {
+    const { room, welcome } = this.online
+    return welcome?.formats.find(f => f.id === room.options.format)?.config?.free_mulligan
+  }
+
   /** True while a bot decides for the player. */
   get watching() {
     return this.bot !== null
