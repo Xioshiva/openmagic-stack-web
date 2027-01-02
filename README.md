@@ -53,7 +53,7 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Find cards** looks through all cards by words, colours, type, cost and format, and puts them into the deck.
   In formats with a commander it can show only those that fit yours. It looks at the texts of the engine, which
   say "draw 2" where a printed card says "draw two cards"; it understands common words of both.
-- **Match** makes it a best of three or a best of five against one opponent, in formats with sideboards. After each
+- **Match** makes it a best of three against one opponent, in formats with sideboards. After each
   game, **Change my deck** opens your main deck and your sideboard side by side, and a click moves a card from one to
   the other. The loser says who begins the next game. Bots keep their decks. Write your sideboard below the word
   "Sideboard" in your list, or add cards to it with **Find cards**.
