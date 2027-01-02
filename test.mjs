@@ -6,7 +6,7 @@ import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
-import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, objectOf, placeOf, shift, steps, Table } from './game.js'
+import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, objectOf, onwards, placeOf, shift, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -491,6 +491,31 @@ assert.equal(autoChoice(state('untap'), settings, upkeep).choice, 'pass')
 assert.equal(autoChoice(state('upkeep'), settings, upkeep), undefined)
 assert.equal(autoChoice(state('draw'), settings, upkeep).choice, 'pass')
 assert.equal(autoChoice(state('precombat_main'), settings, upkeep), undefined)
+
+// Every step of a fight asks whoever can do something, in everybody's turns. Without an attack, only its beginning does.
+{
+  const fight = ['begin_combat', 'declare_attackers', 'declare_blockers', 'first_strike_damage', 'combat_damage', 'end_combat']
+  const asks = (active, more) => steps.filter(step => {
+    const s = state(step)
+    return autoChoice({ ...s, view: { ...s.view, active, combat: [], ...more } }, settings) === undefined
+  })
+  const [main, last] = ['precombat_main', 'postcombat_main']
+  // The attackers are still there, or all of them are gone.
+  for (const more of [{ attacked: true }, { combat: [{ attacker: 1, blockers: [] }] }]) {
+    assert.deepEqual(asks(0, more), [main, ...fight, last])
+    assert.deepEqual(asks(1, more), [...fight, 'end'])
+  }
+  assert.deepEqual(asks(0), [main, 'begin_combat', last])
+  assert.deepEqual(asks(1), ['begin_combat', 'end'])
+  // Nothing of their own on the stack is worth a question, and going on to somewhere else passes the fight.
+  const own = state('declare_attackers', { controller: 0 })
+  assert.equal(autoChoice({ ...own, view: { ...own.view, attacked: true } }, settings).choice, 'pass')
+  const way = state('declare_attackers')
+  assert.equal(autoChoice({ ...way, view: { ...way.view, attacked: true } }, settings, { turn: 3 }).choice, 'pass')
+  assert.equal(onwards({ step: 'declare_attackers', attacked: true, combat: [] }), 'Go to blocks')
+  assert.equal(onwards({ step: 'declare_attackers', combat: [] }), undefined)
+  assert.equal(onwards({ step: 'upkeep', combat: [] }), undefined)
+}
 
 // Stops ask on an empty stack, in the turns that they are for, also on the way to somewhere else.
 const stopAt = { mine: ['upkeep', 'declare_attackers'], theirs: ['draw'] }

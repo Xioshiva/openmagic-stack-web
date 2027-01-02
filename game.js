@@ -64,6 +64,20 @@ export function progress(view, skip) {
   return left > 0 ? 'before' : left ? 'past' : 'there'
 }
 
+/**
+ * The steps of a combat in which players can act, and what the button to go on says there. They count only while there is
+ * a fight: from the beginning of combat, and after that only if something attacks.
+ */
+const inCombat = {
+  begin_combat: 'Go to attackers', declare_attackers: 'Go to blocks', declare_blockers: 'Go to damage',
+  first_strike_damage: 'Go to damage', combat_damage: 'Go to end of combat', end_combat: 'End combat',
+}
+
+/** What the button to go on says in this step of a fight, or undefined if there is none. */
+export const onwards = ({ step, attacked, combat }) =>
+  // Older servers only tell about attackers that are still there.
+  (step === 'begin_combat' || attacked || combat?.length ? inCombat[step] : undefined)
+
 /** The creatures of this seat that attack or block. */
 export const fighters = (view, seat, combat = view.combat) => view.battlefield.filter(c =>
   c.now.controller === seat && combat.some(a => a.attacker === c.id || a.blockers.includes(c.id)))
@@ -131,10 +145,8 @@ export function autoChoice(state, settings, skip) {
   if (settings.stops === 'possible') return undefined
 
   if (top) return theirs ? undefined : pass
-  const useful = view.active === seat
-    ? ['precombat_main', 'declare_blockers', 'postcombat_main']
-    : ['declare_attackers', 'declare_blockers', 'end']
-  return useful.includes(view.step) ? undefined : pass
+  const useful = view.active === seat ? ['precombat_main', 'postcombat_main'] : ['end']
+  return useful.includes(view.step) || onwards(view) ? undefined : pass
 }
 
 /** A player or a permanent, as a key for the shares of `toShare`. */
