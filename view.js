@@ -563,7 +563,8 @@ export class View {
       if (kind === 'choose_copy') return 'Copy nothing'
       if (kind === 'search') return 'Take nothing'
     }
-    if (choice === 'yes' && info?.cost) return `Pay ${info.cost}`
+    // What else there is to pay, such as a sacrifice, stands in the question.
+    if (choice === 'yes' && /^((\{[^}]+\})+|pay [^,]+)$/.test(info?.cost)) return `Pay ${info.cost.replace(/^pay /, '')}`
     if (kind === 'instead_of_graveyard') return insteadOf(this.table.withNames(option.text))
     if (kind === 'command_zone') return choice === 'yes' ? 'To the command zone' : 'No'
     if (kind === 'may_cast' && choice === 'yes') return info.free ? 'Cast it for free' : 'Cast it'
@@ -587,6 +588,8 @@ export class View {
     }
     const spell = view.announcing?.name
     const forSpell = spell ? ` for ${spell}` : ''
+    const said = this.table.withNames(decision.question.replace(/^For Player \d+: /, ''))
+    const whole = id => this.find(id)?.text ?? ''
     switch (kind) {
       case 'first_turn': return 'You choose who begins. Whoever does draws no card in their first turn.'
       case 'mulligan': {
@@ -604,10 +607,11 @@ export class View {
         return `${view.active === view.viewer ? 'Your move.' : `${names[view.active]}'s turn.`} ${hint}`
       }
       case 'choose_mode': return `Choose a mode${forSpell}.`
-      case 'pay_extra': return `Also pay ${info.cost} (${info.name})${forSpell}?`
+      case 'pay_extra': return spell ? `${spell}: ${said[0].toLowerCase()}${said.slice(1)}` : said
       case 'choose_cost': return `Which cost do you pay${forSpell}?`
-      case 'pay_with': return `Choose what to use${forSpell}: ${info.cost}.`
-      case 'may_pay': return `Pay for ${name(info.source)}: ${info.cost}? ${this.find(info.source)?.text ?? ''}`
+      case 'pay_with': return said.replace('Choose what to use', all => all + forSpell)
+      // The engine doesn't find words for every effect. Then the whole card says it.
+      case 'may_pay': return /^Pay for /.test(said) ? `${said} ${whole(info.source)}` : said
       case 'choose_x': return `Choose X${forSpell}.`
       case 'choose_target': return `Choose a target${forSpell || ` for ${name(info.source)}`}.`
       case 'divide': return `How much goes to ${this.targetName(info.target)}? ${info.remaining} left.`
@@ -620,7 +624,6 @@ export class View {
         const what = decision.options.some(o => o.choice.number != null) ? 'How many counters' : 'Which counter'
         return info.moved != null ? `${what} do you move from ${name(info.object)} to ${name(info.moved)}?` : `${what} do you remove for ${name(info.source)}?`
       }
-      case 'pick': return `Choose for ${name(info.source)}${info.left > 1 ? `, up to ${info.left} more` : ''}.`
       case 'which_next': return `Which one is next for ${name(info.source)}?`
       case 'instead_of_draw': return 'You would draw a card. What do you do instead?'
       case 'choose_pile': return `Which pile do you choose for ${name(info.source)}: ${info.piles.map(p => p.map(name).join(', ') || 'nothing').join('; or ')}?`
@@ -648,8 +651,6 @@ export class View {
       }
       return `How much damage does ${name(info.attacker)} deal to ${this.targetName(info.to)}? ${info.remaining} left.`
       case 'order_triggers': return 'Which ability goes on the stack next? The last one resolves first.'
-      case 'discard': return 'Choose a card to discard.'
-      case 'sacrifice': return 'Choose a permanent to sacrifice.'
       case 'search': return 'Choose a card from your library.'
       case 'to_bottom': case 'to_graveyard': case 'order_top': {
         if (this.ordering) {
@@ -671,21 +672,21 @@ export class View {
       case 'keep_legend': return 'Choose which legendary permanent to keep.'
       case 'attach_to': return `What does ${name(info.aura)} attach to?`
       case 'merge_on_top': return `Put ${name(info.spell)} on top of ${name(info.with)}? It goes under it if you say no.`
-      case 'may': return `Use the optional effect of ${name(info.source)}? ${this.find(info.source)?.text ?? ''}`
-      case 'pay_to_save': return `Pay ${info.cost} so that ${name(info.item)} is not countered?`
+      case 'may': return /^Use the effect of /.test(said) ? `Use the optional effect of ${name(info.source)}? ${whole(info.source)}` : said
       case 'command_zone': return `Put ${name(info.object)} into the command zone instead of ${{ hand: 'your hand', library: 'your library', graveyard: 'your graveyard' }[info.to] ?? info.to}?`
       case 'may_cast': {
         const free = info.free ? ' without paying for it' : ''
         const what = view.casting.find(c => c.object === info.objects[0] && c.way === 0 && c.side)?.name ?? name(info.objects[0])
-        return info.objects.length === 1 ? `Cast ${what} now${free}?` : `Which card do you cast now${free}?`
+        const price = said.match(/\? (To do that, .*)/)?.[1]
+        return [info.objects.length === 1 ? `Cast ${what} now${free}?` : `Which card do you cast now${free}?`, price].filter(Boolean).join(' ')
       }
       case 'new_target': return `Choose a new target for ${name(info.item)} instead of ${this.targetName(info.old)}.`
       case 'form_bands': return 'Which creatures attack together as a band? Whoever blocks one of them blocks them all.'
       case 'attack_what': return `What does ${name(info.attacker)} attack?`
       case 'choose_mana': return 'Choose which mana to add.'
       case 'order_replacements': return 'Which effect changes the damage first?'
-      // The engine words the rarer questions itself.
-      default: return this.table.withNames(decision.question.replace(/^For Player \d+: /, ''))
+      // The engine words the others itself, also what there is to discard, to sacrifice and to pick.
+      default: return said
     }
   }
 
