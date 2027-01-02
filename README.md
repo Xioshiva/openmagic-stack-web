@@ -150,8 +150,8 @@ The page as one file works as well: choose **Play with others** and type the add
 The page carries no sound. If you talk in another program meanwhile, turn on **Show others when I speak**: then
 your name lights up for everybody while you speak. The page measures in your browser how loud your microphone
 is, and sends only that number. Browsers allow this only on pages with https, on `localhost`, and in files that you open.
-With **Key for a voice program**, the host can let a program tell who speaks, such as a Discord bot in
-the voice channel. Then nobody has to turn on anything.
+With **Key for Discord**, the host can let a [Discord bot](https://github.com/Xioshiva/openmagic-stack-online/tree/main/discord) in
+the voice channel tell who speaks. Then nobody has to turn on anything.
 
 ## A public page
 
