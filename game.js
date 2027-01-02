@@ -554,21 +554,10 @@ const wait = ms => new Promise(done => setTimeout(done, ms))
 /** A guest that takes longer than this for one decision is passed over, in milliseconds. */
 const patience = 300_000
 
-/** The engine lets chance decide who begins. The record of a game without any moves can say it, too. */
-function newGame(engine, { first, ...setup }) {
-  const game = new engine.GameSession(JSON.stringify(setup))
-  if (first === undefined) return game
-  const record = JSON.parse(game.record())
-  game.free()
-  record.setup.config.first_player = first
-  return engine.GameSession.fromRecord(JSON.stringify({ ...record, actions: [], summary: null }))
-}
-
 export class Table extends AnyTable {
   /**
    * engine: the module from engine/crates/wasm/build.sh, already initialised.
-   * setup: {format, seed, seats}, as in engine/docs/SESSION.md, and `first`, the seat that begins, if it is not left
-   * to chance. We look from seat 0.
+   * setup: {format, seed, seats, first_player}, as in engine/docs/SESSION.md. We look from seat 0.
    * settings: see autoChoice, and `delay`, the pause after each visible event.
    * onChange: called with this table after every change.
    * guests: players from outside the engine, by seat, such as {1: guest}. Their seats
@@ -582,7 +571,7 @@ export class Table extends AnyTable {
   constructor(engine, setup, settings, onChange, guests = {}, record = null) {
     super()
     try {
-      this.game = record ? engine.GameSession.fromRecord(record) : newGame(engine, setup)
+      this.game = record ? engine.GameSession.fromRecord(record) : new engine.GameSession(JSON.stringify(setup))
     } catch (e) {
       throw Object.assign(e, { refused: Boolean(record) })
     }
