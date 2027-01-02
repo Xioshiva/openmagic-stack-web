@@ -39,7 +39,15 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - To attack, click the creatures that should attack, then the button. **Attack with all** picks everybody.
   If there is more than one player or planeswalker to attack, click whom, or choose in the menu. Blocks work
   the same way: first your creature, then the attacker. Until you press the button nothing has happened,
-  and a second click takes a creature back.
+  and a second click takes a creature back. **Undo** takes back the last one, and with several opponents
+  **All at Bot 2** sends everybody against one of them.
+- In a fight, the page says how it would end if nobody did anything else: the damage, the life after it, and on the
+  creatures **Dies**, **May die** or **At risk**, which is for attackers that a block could kill. The engine works this
+  out from what everybody can see. It knows nothing of the cards in other hands, and says so if a trigger could change it.
+- If the same trigger is on the stack several times, **Let all 4 resolve** goes through them, and stops when something
+  else comes up.
+- While you choose a target, everything that can't be one is darker. Power and toughness are green where they are better
+  than on the printed card, and red where they are worse or the creature is damaged.
 - Many equal cards lie on a pile, with their number on it.
 - Click a graveyard, exile pile or command zone to look through it.
 - A card that can be cast in another way, or as another face, asks which one you want and
@@ -156,6 +164,7 @@ the server hands out instead.
 | File | What it does |
 |---|---|
 | `game.js` | Runs a game: messages, bots, when to ask the player. Knows nothing about the page |
+| `foresight.js` | How a fight would end, in words |
 | `gained.js` | What a card has at the moment beyond its print, in words |
 | `news.js` | What others did since the player's last turn, and what they took from the player |
 | `sounds.js` | Which event has a sound, and plays it. There are no sound files |

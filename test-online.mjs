@@ -77,7 +77,7 @@ class StandInSocket {
     }
     switch (type) {
       case 'hello':
-        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'emote', 'payment'] })
+        this.say({ type: 'welcome', protocol: 1, server: 'stand-in', formats: JSON.parse(engine.formats()), bots: ['rules'], cards: 0, key_needed: false, can: ['after', 'emote', 'foresee_fight', 'payment'] })
         return done()
       case 'create': case 'join':
         this.seat = room.seats.length
@@ -114,8 +114,8 @@ class StandInSocket {
       case 'emote':
         for (const s of room.seats) s.socket?.say({ type: 'emoted', seat: this.seat, emote: m.emote })
         return done()
-      case 'payment':
-        this.say({ ...JSON.parse(room.game.handle(this.seat, JSON.stringify({ type, revision: m.revision, option: m.option }))), id })
+      case 'payment': case 'foresee_fight':
+        this.say({ ...JSON.parse(room.game.handle(this.seat, JSON.stringify({ type, revision: m.revision, option: m.option, plan: m.plan }))), id })
         return done()
       case 'sideboard': return act({ type, main: m.main, sideboard: m.sideboard })
       case 'cards': {
@@ -227,7 +227,7 @@ async function start(players, list = lists.fight) {
 
 /** Plays a whole game, by what comes up. `each` is called before every decision. */
 async function play(players, each = () => {}) {
-  const did = { attacks: 0, blocks: 0, skips: 0, back: 0, paid: 0, choices: 0 }
+  const did = { attacks: 0, blocks: 0, skips: 0, back: 0, paid: 0, foreseen: 0, choices: 0 }
   const person = async p => {
     for (let step = 0; await p.turn(); step++) {
       const { table } = p
@@ -244,7 +244,11 @@ async function play(players, each = () => {}) {
         if (!table.canFight) table.toggleFight(options[0])
         assert.equal(table.state, before)
         const count = table.planned.length
-        const { combat } = table
+        const { combat, fightAhead } = table
+        const fight = fightAhead && await table.foresee(fightAhead)
+        assert(!fight || Array.isArray(fight.gone) && fight.players.every(p => Number.isInteger(p.life)))
+        if (fight) did.foreseen++
+        if (table.state !== before) continue
         const draws = p.draws
         const done = table.fight()
         // Another click while the answers are on their way does nothing.
@@ -508,7 +512,7 @@ try {
   const [ann, ben] = players
   await ann.online.create('Ann', { format: 'open', seats: 2, pace_ms: 0 })
   await ben.online.join(ann.online.seat.room, 'Ben')
-  const total = { attacks: 0, blocks: 0, skips: 0, back: 0, paid: 0, choices: 0 }
+  const total = { attacks: 0, blocks: 0, skips: 0, back: 0, paid: 0, foreseen: 0, choices: 0 }
   for (const [stops, autoPay] of [['useful', true], ['possible', true], ['always', false]]) {
     for (const p of players) Object.assign(p.settings, { stops, autoPay })
     await start(players)
@@ -538,7 +542,7 @@ try {
     assert.equal(ann.draws, draws)
   }
   // A server shuffles anew each time, and in some games there is no good moment to block.
-  for (const key in total) assert(total[key] > ({ blocks: program ? -1 : 0, paid: ann.online.can('payment') ? 9 : -1 }[key] ?? 2), `${key}: ${total[key]}`)
+  for (const key in total) assert(total[key] > ({ blocks: program ? -1 : 0, paid: ann.online.can('payment') ? 9 : -1, foreseen: ann.online.can('foresee_fight') ? 9 : -1 }[key] ?? 2), `${key}: ${total[key]}`)
 
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
   await scry(players)

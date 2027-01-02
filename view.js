@@ -3,6 +3,7 @@
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
 import { choiceOf, fighters, kindOf, modesIn, objectOf, onwards, placeOf, shift, steps } from './game.js'
+import { foretold } from './foresight.js'
 import { few, gained, lost } from './gained.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
@@ -198,10 +199,17 @@ export class View {
     this.sizes = new Map()
     this.mouse = false
     this.dragged = false
+    /** How the engine foresees the fight on the table, see `markFight`. */
+    this.outlook = null
+    /** Whether the player chooses a target now, and which one is under the mouse. */
+    this.targeting = false
+    this.pointed = null
     /** The option that the player points at, and what the engine said would pay for each, see `markPayment`. */
     this.considered = null
     this.payments = new WeakMap()
     this.redrawArrows = () => this.drawArrows()
+    // The stack moves when the card above it grows or shrinks, and its arrows have to follow.
+    this.previewSize = new ResizeObserver(this.redrawArrows)
     this.onResize = () => {
       if (!this.table) return
       if (this.small !== matchMedia(SMALL).matches) return this.draw(this.table)
@@ -289,6 +297,7 @@ export class View {
   destroy() {
     removeEventListener('resize', this.onResize)
     removeEventListener('scroll', this.redrawArrows)
+    this.previewSize.disconnect()
     removeEventListener('keydown', this.onKey)
     removeEventListener('pointerdown', this.onOutside)
     removeEventListener('mousemove', this.onMove)
@@ -398,6 +407,46 @@ export class View {
     const used = new Set(wanted ? (await this.payments.get(about))?.objects : [])
     if (now !== this.marking) return
     for (const el of this.root.querySelectorAll('.field .card')) el.classList.toggle('pays', used.has(Number(el.dataset.id)))
+  }
+
+  /**
+   * Says how the fight ends as it is planned, or as it stands, under the question and on the cards. The last answer stays
+   * until the next one comes, which takes a moment in a game on a server.
+   */
+  async markFight() {
+    const { table, state: { view, revision } } = this
+    const now = this.foreseeing = {}
+    const ahead = table.fightAhead
+    const key = JSON.stringify([revision, ahead])
+    const about = `${view.turn} ${view.step}`
+    if (!ahead) this.outlook = null
+    else if (this.outlook?.key !== key) {
+      if (this.outlook?.about === about) this.showFight(this.outlook.answer)
+      const answer = await table.foresee(ahead)
+      if (now !== this.foreseeing) return
+      this.outlook = { key, about, answer }
+    }
+    this.showFight(this.outlook?.answer)
+  }
+
+  /** The line for these words is there from the beginning of the question on, so that the cards don't move meanwhile. */
+  showFight(answer) {
+    for (const el of this.root.querySelectorAll('.fate')) el.remove()
+    const line = this.root.querySelector('.outlook')
+    if (!line) return
+    if (!answer) {
+      line.lastChild.data = this.table.fightAsked ? this.say('Click one again to take it back.') : 'Nobody can tell how this ends.'
+      return
+    }
+    const { view, names } = this.state
+    for (const [ids, label, kind] of [[answer.gone, 'Dies', 'gone'], [answer.may_go, 'May die', 'maybe'], [answer.at_risk, 'At risk', 'maybe']]) {
+      for (const id of ids) this.root.querySelector(`.board .field [data-id="${id}"]`)?.append(h(`span.fate.${kind}`, {}, label))
+    }
+    const before = line.offsetHeight
+    line.lastChild.data = foretold(answer, { view, names, you: this.table.watching ? null : view.viewer, nameOf: id => this.nameOf(id), open: view.step === 'declare_attackers' }).join(' ')
+    if (line.offsetHeight === before) return
+    this.fit()
+    this.drawArrows()
   }
 
   /** Whether an option uses only a part of a card or has a special price, so nobody should pick it by accident. */
@@ -585,7 +634,7 @@ export class View {
           if (!this.byObject.size) return `${attack} You have nobody to block.`.trim()
           if (!this.table.planned.length && this.table.canFight) return `${attack} Click your creatures to block.`.trim()
         }
-        const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
+        const more = this.table.planned.length || this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
         return `Click your creatures to ${verb}.${more}`
       }
       case 'assign_damage': if (this.sharing) {
@@ -796,7 +845,11 @@ export class View {
     const panel = this.small ? this.panelOpen : table.settings.panel
     const row = h(`div.others${others.length > 1 ? '.many' : ''}`, {}, areas)
     row.style.setProperty('--others', others.length)
-    this.root.replaceChildren(h(`div.table${panel ? '' : '.slim'}${this.reading ? '.reading' : ''}`, {},
+    this.targeting = table.myTurnToChoose && kindOf(this.state.decision)[0] === 'choose_target'
+    this.pointed = null
+    this.root.replaceChildren(h(`div.table${panel ? '' : '.slim'}${this.reading ? '.reading' : ''}${this.targeting ? '.targeting' : ''}`, {
+      onpointerover: e => this.pointAt(e),
+    },
       this.phases(),
       h('div.board', {}, row, mine),
       this.small && panel ? h('div.shade', { onclick: () => this.setPanel(false) }) : null,
@@ -806,11 +859,14 @@ export class View {
     this.lives = view.players.map(p => p.life)
 
     for (const f of this.root.querySelectorAll('.field, .hand, .others')) f.addEventListener('scroll', this.redrawArrows)
+    this.previewSize.disconnect()
+    this.previewSize.observe(this.preview)
     if (focus) this.root.querySelector(`[data-id="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true })
     if (key) this.root.querySelector(`[data-key="${key}"]`)?.focus({ preventScroll: true })
     this.showPreview(this.previewId)
     if (!this.state.decision?.options.includes(this.considered)) this.considered = null
     this.markPayment()
+    this.markFight()
     // More than three opponents may not fit next to each other. Whoever's turn it is comes into view then.
     row.scrollLeft = across
     const active = this.turn !== view.turn && row.querySelector('.active')
@@ -1159,7 +1215,7 @@ export class View {
     gains.length ? h('span.gains', {}, few(gains).map(g => h('i', {}, symbols(g)))) : null,
     down ? h('span.where', {}, 'To the bottom') : null,
     onTable && card.damage ? h('span.hurt', { title: `${card.damage} damage` }, card.damage, h('span', {}, ' damage')) : null,
-    (onTable || !picture) && stats(card) ? h(`b.stats${onTable && this.changed(card) ? '.changed' : ''}`, {}, stats(card)) : null)
+    (onTable || !picture) && stats(card) ? h('b.stats', {}, onTable ? this.comparedStats(card) : stats(card)) : null)
     return el
   }
 
@@ -1209,6 +1265,15 @@ export class View {
     addEventListener('pointermove', move)
     addEventListener('pointerup', stop)
     addEventListener('pointercancel', stop)
+  }
+
+  /** Power and toughness, each in green if it is better than on the printed card, and in red if it is worse or damaged. */
+  comparedStats(card) {
+    const { power, toughness, types } = card.now
+    const printed = this.printed(card)
+    if (!types.includes('creature') || !printed?.types?.includes('creature')) return stats(card)
+    const part = (now, before, hurt) => h(`span${hurt || now < before ? '.worse' : now > before ? '.better' : ''}`, {}, now)
+    return [part(power, printed.power), '/', part(toughness, printed.toughness, card.damage > 0)]
   }
 
   /** Whether power or toughness differ from the printed card. */
@@ -1506,6 +1571,8 @@ export class View {
     if (kind === 'priority' && !settings.fullControl && !(view.active === view.viewer && view.step === 'postcombat_main' && !view.stack.length)) {
       buttons.push(h('button.quiet', { onclick: () => table.skipTo(), title: 'Only stops at your stops, when you can answer something, or have to block' }, view.active === view.viewer ? 'End turn' : 'Skip to next turn'))
     }
+    const row = table.inARow.length
+    if (row > 1) buttons.push(h('button.quiet', { onclick: () => table.resolveAll(), 'data-key': 'resolve all', title: 'One after the other, until something else comes up' }, `Let all ${row} resolve`))
     const { hushed, decidedBefore } = table
     if (hushed.length) {
       buttons.push(h('button.quiet', { onclick: () => table.hush(), 'data-key': 'hush',
@@ -1522,7 +1589,9 @@ export class View {
     // A large screen shows these words on a card.
     const words = this.small && view.announcing && kind !== 'choose_mode' ? this.wordsOf({ ...view.announcing, draft: true }) : ''
     if (words) asked.append(h('small', {}, symbols(words)))
-    return h(`div.prompt.asking${full}`, {}, control, asked, h('div.buttons', {}, buttons))
+    const outlook = table.fightAsked || table.fightAhead
+      ? h('p.outlook', { role: 'status', title: 'If nobody does anything else. What others have in their hands is not in it' }, icon('declare_attackers'), ' ') : null
+    return h(`div.prompt.asking${full}`, {}, control, asked, h('div.buttons', {}, buttons), outlook)
   }
 
   /** Opens the window in which the player changes their deck for the next game. */
@@ -1602,7 +1671,10 @@ export class View {
     const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', nobody]
     return [
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
-      table.attacks.length ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Attack with the others' : 'Attack with all') : null,
+      table.attacks.length ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Add all' : 'Attack with all') : null,
+      ...table.allAt.map(({ player, options }) => h('button.quiet', { onclick: () => table.pickAll(options), 'data-key': `all at ${player}` }, `All at ${this.state.names[player]}`)),
+      table.planned.length ? h('button.quiet', { onclick: () => table.unplan(), title: 'Takes back the last one that you chose', 'data-key': 'undo' }, 'Undo') : null,
+      table.planned.length > 1 ? h('button.quiet', { onclick: () => table.unplan(true), 'data-key': 'start over' }, this.small ? 'Clear' : 'Start over') : null,
     ]
   }
 
@@ -1923,6 +1995,14 @@ export class View {
     else if (what === 'game' && !table.ending) table.concede()
   }
 
+  /** While the player chooses a target, an arrow goes to the one under the mouse. */
+  pointAt({ target }) {
+    const id = (this.targeting && !this.small && target.closest('.can-act')?.dataset.id) || null
+    if (id === this.pointed) return
+    this.pointed = id
+    this.drawArrows()
+  }
+
   /** Arrows from blockers to attackers, and from spells and attackers to what they aim at. */
   drawArrows() {
     if (!this.arrows?.isConnected) return
@@ -1962,5 +2042,6 @@ export class View {
       if (view.players.length > 2 || a.defender.object !== undefined) arrow(a.attacker, key(a.defender), 'aim')
     }
     for (const s of this.stackItems()) for (const t of s.targets) arrow(s.id, key(t), 'aim')
+    if (this.pointed) arrow('announcing', this.pointed, 'aim')
   }
 }

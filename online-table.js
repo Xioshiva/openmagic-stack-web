@@ -150,7 +150,7 @@ export class OnlineTable extends AnyTable {
 
   /** The server doesn't know what the player doesn't want to be asked again, so this answers it. */
   goOnQuietly() {
-    const option = this.busy || !this.myTurnToChoose ? undefined : this.quietOption
+    const option = this.busy || !this.myTurnToChoose ? undefined : this.lettingOption ?? this.quietOption
     if (option) this.answer('choose', { option: option.index })
     return Boolean(option)
   }
@@ -230,16 +230,22 @@ export class OnlineTable extends AnyTable {
     if (!this.goOnQuietly()) this.changed()
   }
 
-  /** See Table in game.js. A server that does not know this question is not asked again. */
+  /** See Table in game.js. */
   async payment(option) {
+    if (!this.online.can('payment')) return null
     const { revision, game } = this.state
-    if (this.noPayments) return null
-    try {
-      return (await this.online.request('payment', { revision, game, ...(option && { option: option.index }) }))?.payment ?? null
-    } catch (e) {
-      this.noPayments = e.code === 'bad_request'
-      return null
-    }
+    const answer = await this.online.request('payment', { revision, game, ...(option && { option: option.index }) }).catch(() => null)
+    return answer?.payment ?? null
+  }
+
+  get fightAhead() {
+    return this.online.can('foresee_fight') ? super.fightAhead : null
+  }
+
+  /** See Table in game.js. */
+  async foresee(ahead) {
+    const { revision, game } = this.state
+    return this.online.request('foresee_fight', { revision, game, ...ahead }).catch(() => null)
   }
 
   isBot(seat) {

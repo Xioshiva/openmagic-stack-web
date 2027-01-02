@@ -7,6 +7,7 @@ import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
 import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, modesIn, objectOf, onwards, placeOf, shift, steps, Table } from './game.js'
+import { foretold } from './foresight.js'
 import { few, gained, lost } from './gained.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
@@ -1026,8 +1027,18 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   plan(quiet, 'Bear', null)
   assert.deepEqual([quiet.combat.length, quiet.state.view.combat.length, quiet.state.revision], [1, 0, revision])
   assert.equal(quiet.skipOption, undefined)
+  const [{ attacker }] = quiet.combat
+  assert.deepEqual(quiet.fightAhead, { plan: [{ creature: attacker, against: { player: 1 } }] })
+  const { view, names } = quiet.state
+  const words = { view, names, you: 0, nameOf: id => nameOf(quiet, id) }
+  const seen = await quiet.foresee(quiet.fightAhead)
+  assert.deepEqual(foretold(seen, { ...words, open: true }), ['Without blocks, Ben takes 2 damage, 20 → 18 life.', 'A block could kill Bear.'].slice(0, seen.at_risk.length + 1))
+  assert.equal(quiet.state.revision, revision)
+  quiet.unplan()
+  assert.deepEqual([quiet.combat.length, quiet.canFight, quiet.skipOption.choice, quiet.fightAhead], [0, true, 'done', null])
+  plan(quiet, 'Bear', null)
   quiet.toggleFight(quiet.planned[0])
-  assert.deepEqual([quiet.combat.length, quiet.canFight, quiet.skipOption.choice], [0, true, 'done'])
+  assert.equal(quiet.combat.length, 0)
   quiet.settings.fullControl = true
   await quiet.fight()
   assert.deepEqual([quiet.state.view.combat.length, quiet.fightAsked], [0, null])
@@ -1058,6 +1069,19 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   const block = await until('declare_blockers', ['Bear', 'Guard'], ['Sneak', 'Tiger', 'Giant'], four)
   const [sneak, tiger, giant] = ['Sneak', 'Tiger', 'Giant'].map(name => attackers(block, name)[0])
   const before = block.state.revision
+  const foreseen = async () => foretold(await block.foresee(block.fightAhead), { view: block.state.view, names: block.state.names, you: 0, nameOf: id => nameOf(block, id) })
+  const hurt = fight => Number(/^You take (\d+) damage/.exec(fight[0])[1])
+  const unblocked = hurt(await foreseen())
+  plan(block, 'Bear', tiger)
+  const fight = await foreseen()
+  assert.equal(hurt(fight), unblocked - 1)
+  assert(fight.some(line => /^Ben loses Tiger\.$/.test(line)) && !fight.some(line => /^You lose/.test(line)), fight.join(' '))
+  plan(block, 'Bear', giant)
+  assert.equal(block.planned.length, 2)
+  // It takes three to block this one, so there is nothing to foresee yet.
+  assert.equal(await block.foresee(block.fightAhead), null)
+  block.unplan(true)
+  assert.deepEqual([block.planned, hurt(await foreseen())], [[], unblocked])
   plan(block, 'Bear', sneak)
   await block.fight()
   assert.equal(block.error, 'Sneak can only be blocked by two or more creatures together')
@@ -1097,6 +1121,61 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
   twice.toggleFight(twice.state.decision.options.find(o => o.choice.block?.attacker === two && twice.state.view.combat[0].blockers.includes(o.choice.block.blocker)))
   await twice.fight()
   assert.deepEqual([twice.error, twice.fightAsked, ...twice.state.view.combat.map(a => a.blockers.length)].slice(0, 5), [null, null, 1, 1, 0])
+}
+
+// What the engine foresees, in words.
+{
+  const view = { players: [{ id: 0, life: 20, poison: 0 }, { id: 1, life: 3, poison: 2 }], battlefield: [[7, 0], [8, 1], [9, 1]].map(([id, controller]) => ({ id, now: { controller } })) }
+  const tell = (fight, more) => foretold(fight, { view, names: ['Ann', 'Ben'], you: 0, nameOf: id => ({ 7: 'Bear', 8: 'Wolf', 9: 'Wolf' })[id], ...more }).join(' ')
+  assert.equal(tell({}), 'Nothing dies, and nobody loses life.')
+  assert.equal(tell({}, { open: true }), 'Without blocks, nothing dies, and nobody loses life.')
+  assert.equal(tell({ gone: [7, 8, 9], players: [{ player: 1, damage: 5, life: -2, poison: 2, lost: true }] }),
+    'Ben takes 5 damage, 3 → -2 life, and loses the game. You lose Bear. Ben loses Wolf ×2.')
+  assert.equal(tell({ may_go: [8], unsure: true, players: [{ player: 0, damage: 0, life: 24, poison: 0 }] }, { open: true }),
+    'Without blocks, you go from 20 → 24 life. Wolf may die. A trigger may still change this.')
+  assert.equal(tell({ players: [{ player: 1, damage: 2, life: 3, poison: 4 }] }, { you: null }), 'Ben takes 2 damage, 2 → 4 poison.')
+}
+
+// Everybody at one of several opponents, and a row of equal triggers that resolve one after the other.
+{
+  engine.useCards(JSON.stringify([
+    creature('Nurse', 1, 1, { cost: '{0}', abilities: [{ triggered: { when: { enters: { type: 'creature' } }, do: { effects: [{ gain_life: { amount: 1 } }] } } }] }),
+    { ...land('Forest'), supertypes: ['basic'], subtypes: ['Forest'] },
+  ]))
+  const deck = { main: [['Nurse', 40]] }
+  const idle = { main: [['Forest', 40]] }
+  const seats = [{ name: 'Ann', deck }, { name: 'Ben', deck: idle, bot: 'rules' }, { name: 'Cat', deck: idle, bot: 'rules' }]
+  const table = new Table(engine, { format: 'open', seed: 4, first_player: 0, seats }, { ...defaults, delay: 0, fullControl: true }, () => {})
+  await table.run()
+  const does = name => table.state.decision.options.find(o => choiceOf(o)[0] === name)
+  const life = () => table.state.view.players[0].life
+  while (table.inARow.length < 4) await table.choose(does('cast') && !table.state.view.stack.length ? does('cast') : does('keep') ?? does('pass') ?? table.state.decision.options[0])
+  const [row, before] = [table.inARow.length, life()]
+  await table.resolveAll()
+  assert.deepEqual([table.state.view.stack.length, life(), table.letting.size], [0, before + row, 0])
+  assert.equal(table.resolveAll(), undefined)
+  while (!table.allAt.length) await table.choose(does('pass') ?? table.state.decision.options[0])
+  assert.deepEqual(table.allAt.map(a => a.player), [1, 2])
+  const all = table.allAt[0].options.length
+  const aims = () => table.planned.map(o => o.choice.attack.defender.player)
+  table.toggleFight(table.allAt[1].options[0])
+  table.pickAll(table.allAt[0].options)
+  assert.deepEqual([aims(), table.allAt.map(a => a.player)], [Array(all).fill(1), [2]])
+  table.unplan()
+  assert.equal(aims().length, all - 1)
+  table.pickAll(table.allAt[1].options)
+  assert.deepEqual(aims(), Array(all).fill(2))
+  await table.fight()
+  assert.equal(table.state.view.combat.length, all)
+  // What is on the way without a plan can be foreseen, too.
+  assert.deepEqual(table.fightAhead, {})
+  const { players: [cat] } = await table.foresee(table.fightAhead)
+  // The engine does not look ahead from the middle of a spell, or while triggers wait for their order.
+  const { state } = table
+  table.state = { ...state, decision: { ...state.decision, kind: 'order_triggers' } }
+  assert.equal(table.fightAhead, null)
+  table.state = state
+  assert.deepEqual([cat.player, cat.damage, cat.life], [2, all, 20 - all])
 }
 
 // Players from outside the engine. Whatever they do, the game goes on.
