@@ -5,6 +5,11 @@ const UNOFFICIAL = 'An unofficial fan project, not made, approved or endorsed by
 
 const link = (href, text) => h('a', { href, target: '_blank', rel: 'noreferrer' }, text)
 
+/** Where the advice of a bot comes from, in the words of the set (`credit`), with its addresses and its licence as links. Or null. */
+export const adviceCredit = words => words
+  ? h('p.credited.small', {}, 'The hints: ', words.split(/(https:\/\/[^\s),]+|CC BY 4\.0)/).map((part, i) => i % 2 ? link(part.startsWith('https') ? part : 'https://creativecommons.org/licenses/by/4.0/', part) : part))
+  : null
+
 /** pack: the cards to choose from, if there is a choice. */
 export const credits = pack => h('footer.credits.small', {},
   h('p', {}, pack?.credit ?? UNOFFICIAL),

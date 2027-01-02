@@ -381,10 +381,10 @@ class OnlineDraft extends Around {
     const { set } = room.options.draft
     const title = this.online.welcome.sets?.find(s => s.code === set)?.name ?? set
     const { pictures } = page.looks
-    page.cards.draft(set, pictures, () => this.view?.drawSoon()).then(cardOf => {
+    page.cards.draft(set, pictures, () => this.view?.drawSoon()).then(({ cardOf, credit }) => {
       this.open = () => {
         this.view = new OnlineDraftPage(this.place, {
-          online: this.online, title, cardOf, explain: page.looks.explain, pictures, changing,
+          online: this.online, title, credit, cardOf, explain: page.looks.explain, pictures, changing,
           onDone: () => { if (this.online.room.phase !== 'drafting') page.toLobby() },
           onDraw: () => this.view && this.showPeople(),
           ...(changing && this.way),
