@@ -429,18 +429,22 @@ export class View {
     this.showFight(this.outlook?.answer)
   }
 
+  /** The line for these words is there from the beginning of the question on, so that the cards don't move meanwhile. */
   showFight(answer) {
-    for (const el of this.root.querySelectorAll('.fate, .outlook')) el.remove()
-    const question = this.root.querySelector('.prompt p[role=status]')
-    if (!answer || !question) return
+    for (const el of this.root.querySelectorAll('.fate')) el.remove()
+    const line = this.root.querySelector('.outlook')
+    if (!line) return
+    if (!answer) {
+      line.lastChild.data = this.table.fightAsked ? this.say('Click one again to take it back.') : 'Nobody can tell how this ends.'
+      return
+    }
     const { view, names } = this.state
     for (const [ids, label, kind] of [[answer.gone, 'Dies', 'gone'], [answer.may_go, 'May die', 'maybe'], [answer.at_risk, 'At risk', 'maybe']]) {
       for (const id of ids) this.root.querySelector(`.board .field [data-id="${id}"]`)?.append(h(`span.fate.${kind}`, {}, label))
     }
-    const before = question.parentNode.offsetHeight
-    question.append(h('small.outlook', { title: 'If nobody does anything else. What others have in their hands is not in it' },
-      foretold(answer, { view, names, you: this.table.watching ? null : view.viewer, nameOf: id => this.nameOf(id), open: view.step === 'declare_attackers' }).join(' ')))
-    if (question.parentNode.offsetHeight === before) return
+    const before = line.offsetHeight
+    line.lastChild.data = foretold(answer, { view, names, you: this.table.watching ? null : view.viewer, nameOf: id => this.nameOf(id), open: view.step === 'declare_attackers' }).join(' ')
+    if (line.offsetHeight === before) return
     this.fit()
     this.drawArrows()
   }
@@ -630,7 +634,7 @@ export class View {
           if (!this.byObject.size) return `${attack} You have nobody to block.`.trim()
           if (!this.table.planned.length && this.table.canFight) return `${attack} Click your creatures to block.`.trim()
         }
-        const more = this.table.planned.length ? ' Click one again to take it back.' : this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
+        const more = this.table.planned.length || this.table.canFight ? '' : ` The rules want somebody to ${verb}.`
         return `Click your creatures to ${verb}.${more}`
       }
       case 'assign_damage': if (this.sharing) {
@@ -1585,7 +1589,9 @@ export class View {
     // A large screen shows these words on a card.
     const words = this.small && view.announcing && kind !== 'choose_mode' ? this.wordsOf({ ...view.announcing, draft: true }) : ''
     if (words) asked.append(h('small', {}, symbols(words)))
-    return h(`div.prompt.asking${full}`, {}, control, asked, h('div.buttons', {}, buttons))
+    const outlook = table.fightAsked || table.fightAhead
+      ? h('p.outlook', { role: 'status', title: 'If nobody does anything else. What others have in their hands is not in it' }, icon('declare_attackers'), ' ') : null
+    return h(`div.prompt.asking${full}`, {}, control, asked, h('div.buttons', {}, buttons), outlook)
   }
 
   /** Opens the window in which the player changes their deck for the next game. */
@@ -1665,10 +1671,10 @@ export class View {
     const [some, none] = kindOf(decision)[0] === 'declare_attackers' ? ['Attack with', 'No attack'] : ['Block with', nobody]
     return [
       table.canFight ? h('button.main', { onclick: () => table.fight(), 'data-key': 'fight' }, mine ? `${some} ${mine}` : none) : null,
-      table.attacks.length ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Attack with the others' : 'Attack with all') : null,
+      table.attacks.length ? h('button.quiet', { onclick: () => table.pickAll() }, table.planned.length ? 'Add all' : 'Attack with all') : null,
       ...table.allAt.map(({ player, options }) => h('button.quiet', { onclick: () => table.pickAll(options), 'data-key': `all at ${player}` }, `All at ${this.state.names[player]}`)),
       table.planned.length ? h('button.quiet', { onclick: () => table.unplan(), title: 'Takes back the last one that you chose', 'data-key': 'undo' }, 'Undo') : null,
-      table.planned.length > 1 ? h('button.quiet', { onclick: () => table.unplan(true), 'data-key': 'start over' }, 'Start over') : null,
+      table.planned.length > 1 ? h('button.quiet', { onclick: () => table.unplan(true), 'data-key': 'start over' }, this.small ? 'Clear' : 'Start over') : null,
     ]
   }
 

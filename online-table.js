@@ -238,9 +238,12 @@ export class OnlineTable extends AnyTable {
     return answer?.payment ?? null
   }
 
+  get fightAhead() {
+    return this.online.can('foresee_fight') ? super.fightAhead : null
+  }
+
   /** See Table in game.js. */
   async foresee(ahead) {
-    if (!this.online.can('foresee_fight')) return null
     const { revision, game } = this.state
     return this.online.request('foresee_fight', { revision, game, ...ahead }).catch(() => null)
   }
