@@ -7,6 +7,7 @@ import { queryOf } from './card-search.js'
 import { adviceFor, wordsFor } from './deck-import.js'
 import { cardsIn, formatInWords, leadersOf, readList, readyDecks, withCard, withCards } from './decks.js'
 import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, objectOf, onwards, placeOf, shift, steps, Table } from './game.js'
+import { few, gained, lost } from './gained.js'
 import { goodStart, Guide } from './guide.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
@@ -607,6 +608,47 @@ assert.equal(autoChoice(only('auto_pay'), { ...settings, fullControl: true }).ch
     }
   }
   assert.deepEqual([...found].sort(), ['', 'Emblem', 'Radiation', 'Speed', 'The Initiative', 'The Monarch', 'The Ring'])
+}
+
+// What something has at the moment beyond its card: for a while, under a condition, or from something else.
+{
+  const rule = (affects, gives, more) => ({ static: { affects, gives, ...more } })
+  const until = (cost, gives) => ({ activated: { cost, do: { effects: [{ modify: { what: 'this', gives } }] } } })
+  const own = [
+    { ...land('Forest'), supertypes: ['basic'], subtypes: ['Forest'] },
+    creature('Oath Keeper', 1, 1, { cost: '{G}', keywords: ['flying'], abilities: [
+      until([{ mana: '{G}' }], [{ add_keyword: 'indestructible' }, { add_keyword: { protection: { color: 'R' } } }]), rule('this', [{ rule: 'cant_block' }]),
+      rule('this', [{ add_keyword: 'vigilance' }], { if: { matches: ['this', 'attacking'] } }),
+    ] }),
+    { name: 'Tight Net', cost: '{G}', types: ['enchantment'], abilities: [
+      rule({ type: 'creature' }, [{ rule: 'cant_attack' }, { add_ability: until(['tap'], [{ add_pt: [1, 1] }]) }]),
+    ] },
+  ]
+  engine.useCards(JSON.stringify(own))
+  const deck = { main: [['Forest', 25], ['Oath Keeper', 25], ['Tight Net', 10]] }
+  const table = new Table(engine, { format: 'open', seed: 3, seats: [{ name: 'Ann', deck }, { name: 'Ben', deck: { main: [['Forest', 60]] }, bot: 'rules' }] }, { delay: 0, ...settings }, () => {})
+  await table.run()
+  const found = new Set()
+  for (let i = 0; i < 150 && table.state.decision && table.state.view.turn < 20; i++) {
+    const { options } = table.state.decision
+    const wanted = ['play_land', 'cast', 'activate', 'keep'].map(k => options.find(o => choiceOf(o)[0] === k)).find(Boolean)
+    await table.choose(wanted ?? options[0])
+    for (const c of table.state.view.battlefield) {
+      const printed = own.find(d => d.name === c.now.name)
+      found.add(`${c.now.name}: ${gained(c, printed)}`)
+      assert.deepEqual(lost(c, printed), [])
+    }
+  }
+  for (const words of ['Forest: ', 'Oath Keeper: ', "Oath Keeper: Can't attack,1 more ability", "Oath Keeper: Indestructible,Protection from red,Can't attack,1 more ability"]) assert(found.has(words), `${words} is not in ${[...found].join('; ')}`)
+
+  const has = (keywords, restrictions = []) => ({ now: { keywords, restrictions } })
+  const words = k => gained(has([k]), { types: ['creature'] })[0]
+  assert.deepEqual([{ ward: '{2}' }, { landwalk: { subtype: 'Forest' } }, { protection: { any_of: [{ color: 'W' }, { color: 'B' }] } }, { protection: 'any' }, { protection: { chosen: 'color' } }, { hexproof_from: { type: 'artifact' } }].map(words),
+    ['Ward {2}', 'Forestwalk', 'Protection from white and black', 'Protection from everything', 'Protection from some things', 'Hexproof from artifacts'])
+  assert.deepEqual(lost(has(['reach']), { types: ['creature'], keywords: ['flying', 'reach'] }), ['Flying'])
+  assert.deepEqual(gained(has(['flying']), null), [])
+  assert.deepEqual(gained(has(['siege', 'flying', 'flying']), { types: ['battle'], keywords: ['flying'] }), ['Flying'])
+  assert.deepEqual([few(['a', 'b', 'c']), few(['a', 'b', 'c', 'd'])], [['a', 'b', 'c'], ['a', 'b', '+2 more']])
 }
 
 // Cards that go into a library: one answer says the order of all, and what goes to the bottom or the graveyard.

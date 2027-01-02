@@ -3,6 +3,7 @@
 // left, then for each player their piles and rows of cards. Details, the stack of
 // everybody and the log are on the right.
 import { choiceOf, fighters, kindOf, objectOf, onwards, placeOf, shift, steps } from './game.js'
+import { few, gained, lost } from './gained.js'
 import { icon } from './icons.js'
 import { attackersOf, listed } from './news.js'
 import { Sideboarding, sideWindow } from './sideboard.js'
@@ -993,7 +994,7 @@ export class View {
     for (const c of cards) {
       const fights = this.combat.find(a => a.attacker === c.id || a.blockers.includes(c.id))
       const key = this.permanents().some(a => a.attached_to === c.id) ? c.id : JSON.stringify([
-        this.phasedOut(c), this.shownName(c), stats(c), c.now.keywords, c.counters, c.damage, c.tapped, c.sick && !isLandOnly(c),
+        this.phasedOut(c), this.shownName(c), stats(c), c.now.keywords, c.now.restrictions, c.now.given, c.counters, c.damage, c.tapped, c.sick && !isLandOnly(c),
         fights ? [fights.attacker === c.id || fights.attacker, fights.blocked && fights.attacker] : null,
       ])
       equal.set(key, [...(equal.get(key) ?? []), c])
@@ -1034,10 +1035,11 @@ export class View {
     const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', usable && 'can-act', away && 'away', down && 'leaving']
     const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty' && k !== 'defense')
     const onTable = card.zone === 'battlefield'
+    const gains = onTable ? gained(card, this.printed(card)) : []
     const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, away ? 'phased out' : null, down ? 'goes to the bottom' : null, card.damage ? `${card.damage} damage` : null]
     const el = h(`button.${classes.filter(Boolean).join('.')}`, {
       'data-id': card.id,
-      'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...state].filter(Boolean).join(', '),
+      'aria-label': [this.shownName(card), typeLine(card), stats(card), ...counters.map(([k, n]) => `${n} ${k}`), ...gains, ...state].filter(Boolean).join(', '),
       onclick: () => { if (this.dragged) return; this.showPreview(card.id); if (onclick) onclick(); else if (options) this.pick(options, el) },
       oncontextmenu: e => {
         e.preventDefault()
@@ -1055,6 +1057,7 @@ export class View {
       h('span.text', {}, symbols(card.text)),
     ],
     counters.length ? h('span.marks', {}, counters.map(([k, n]) => h('i', { 'data-kind': counterColors[k] ?? 'grey', title: k }, n))) : null,
+    gains.length ? h('span.gains', {}, few(gains).map(g => h('i', {}, symbols(g)))) : null,
     down ? h('span.where', {}, 'To the bottom') : null,
     onTable && card.damage ? h('span.hurt', { title: `${card.damage} damage` }, card.damage, h('span', {}, ' damage')) : null,
     (onTable || !picture) && stats(card) ? h(`b.stats${onTable && this.changed(card) ? '.changed' : ''}`, {}, stats(card)) : null)
@@ -1145,11 +1148,15 @@ export class View {
     }
     const terms = this.explained(card.text, card.now.keywords, Object.keys(card.counters))
     const attached = this.permanents().filter(c => c.attached_to === card.id).map(c => this.shownName(c))
+    const printed = card.zone === 'battlefield' ? this.printed(card) : null
+    const [gains, losses] = [gained(card, printed), lost(card, printed)]
     const facts = [
       card.commander ? 'Commander' : null,
       ...(card.doors ?? []).filter(d => !d.unlocked).map(d => `Locked: ${d.name}`),
       this.state.view.players[card.now.controller]?.status?.ring_bearer === card.id ? 'Ring-bearer' : null,
-      card.now.keywords.length && !(terms && this.asPrinted(card)) ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
+      gains.length ? `Now: ${gains.join(', ')}` : null,
+      losses.length ? `Now without: ${losses.join(', ')}` : null,
+      card.now.keywords.length && !gains.length && !(terms && this.asPrinted(card)) ? `Has ${card.now.keywords.map(keyword).join(', ')}` : null,
       ...Object.entries(card.counters).map(([k, n]) => `${n} ${k} counter${n === 1 ? '' : 's'}`),
       chosen(card.chosen, this.state.names),
       card.damage ? `${card.damage} damage this turn` : null,
@@ -1185,9 +1192,15 @@ export class View {
         h('p', {}, symbols(f.text))))), terms ?? '')
   }
 
+  /** What is printed on a card now. A copy of another card has that card's text. */
+  printed(card) {
+    const own = this.definition(card.card)
+    return own?.name === card.now.name ? own : this.looks.named?.(card.now.name) ?? own
+  }
+
   /** True if a card has no other keywords than those in its text. */
   asPrinted(card) {
-    const printed = (this.definition(card.card)?.keywords ?? []).map(keyword).join()
+    const printed = (this.printed(card)?.keywords ?? []).map(keyword).join()
     return card.now.keywords.map(keyword).join() === printed
   }
 
