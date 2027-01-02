@@ -187,14 +187,15 @@ the server hands out instead.
 | `start.js` | Starts the page. Replace it to add players of your own |
 | `packs/` | The cards and decks to choose from. Each pack can be taken out, see [its README](packs/README.md) |
 | `pictures.js` | Looks up card pictures on Scryfall for packs that ask for them, and loads them |
+| `mana.js` | Covers the page's own mana symbols with the official ones from Scryfall, for the same packs |
 | `loading.js` | Waits for the pictures of all decks before a game, but not for long |
 | `engine/` | The engine, as a git submodule at the commit that this page was tested with |
 | `test.mjs` | Plays whole games through `game.js`: `node test.mjs` |
 | `test-online.mjs` | Plays whole games with others, on a small server written in JavaScript: `node test-online.mjs`. With the path of a real server after it, on that one |
 
 This repository holds no card art and no official symbols. Please keep it that way.
-Pictures of real cards come from Scryfall while you play, so they need internet.
-Without it, the page draws text cards.
+Pictures of real cards and the official mana symbols come from Scryfall while you play, so they need internet.
+Without it, the page draws text cards and symbols of its own.
 
 ## Other players
 

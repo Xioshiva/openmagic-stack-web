@@ -14,7 +14,7 @@ export default {
   easy: ['Name of the deck'],              // decks to show first where every card is allowed, or leave it out
   formats: async () => [formats, pools],   // what `useFormats` takes, or leave it out for the engine's own
   first: { mine: '…', theirs: '…' },       // two easy decks for a first game with explanations, or leave it out
-  pictures: {                              // leave it out to draw text cards
+  pictures: {                              // leave it out to draw text cards and the page's own mana symbols
     printings: { Badger: 'abc' },          // which set to take the picture from
   },
   credit: 'Who the cards belong to',
@@ -32,5 +32,5 @@ needs its own basic lands and tokens. The real cards that work are listed in
 Cards with several faces need nothing special: the pictures of the other faces are found by
 the names in `faces`. A deck can name such a card as `Front // Back`, too.
 
-Do not put card art, logos or official card text into this repository. Pictures
-are looked up by name while playing, see `pictures.js`.
+Do not put card art, logos, official symbols or official card text into this repository. Pictures
+are looked up by name while playing, see `pictures.js`, and so are the symbols, see `mana.js`.

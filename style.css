@@ -81,6 +81,10 @@ textarea:read-only { color: var(--soft); }
 .count { width: 22px; aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: #17181b; background: #b9bfbd; border: 1px solid #0007; }
 .count.none { opacity: .3; }
 .many .count { width: 18px; }
+/* With an official symbol, the number is beside it. */
+.count.official { position: relative; border: 0; background: var(--symbol) center / 100% no-repeat; forced-color-adjust: none; }
+.count.official b { position: absolute; right: -6px; bottom: -5px; min-width: 15px; padding: 0 3px; border-radius: 8px; background: #17181b; color: #fff; font-size: 11px; line-height: 15px; text-align: center; }
+.many .count.official b { min-width: 13px; padding: 0 2px; font-size: 10px; line-height: 13px; }
 [data-color=W] { background: #fbf4cf; }
 [data-color=U] { background: #8fc3e8; }
 [data-color=B] { background: #4a4050; color: #fff; }
@@ -245,6 +249,10 @@ div.pile-zone b { text-align: center; }
 .symbol { display: inline-block; min-width: 1.35em; padding: 0 .2em; border-radius: 1em; text-align: center; font-size: .88em; line-height: 1.35; font-weight: 700; color: #1c1c1a; border: 1px solid #0004; }
 .symbol:not([data-color=W], [data-color=U], [data-color=B], [data-color=R], [data-color=G]) { background: #b9bfbd; }
 .symbol[data-color=B] { color: #fff; }
+/* An official symbol covers ours with its letter, see mana.js. Some are only a black shape. */
+.symbol.official { width: 1.45em; height: 1.45em; line-height: 1.45; margin-inline: .04em; padding: 0; border: 0; background: var(--symbol) center / 100% no-repeat; box-shadow: -.05em .08em 0 #0008; color: transparent; forced-color-adjust: none; }
+.symbol.official.bare { background-color: #d5d0cb; background-size: 76%; }
+.symbol.official[data-symbol=E] { background-color: #f2d27a; }
 
 /* Side panel */
 aside { position: relative; border-left: 2px solid #1b1c20; background: var(--panel); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; font-size: .9rem; }

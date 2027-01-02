@@ -10,6 +10,7 @@ import { autoChoice, choiceOf, defaults, definitionOf, fighters, kindOf, modesIn
 import { foretold } from './foresight.js'
 import { few, gained, lost } from './gained.js'
 import { goodStart, Guide } from './guide.js'
+import { addresses, symbolKey } from './mana.js'
 import { News } from './news.js'
 import { packs } from './packs/index.js'
 import { isToken, tokenQuery } from './pictures.js'
@@ -592,6 +593,14 @@ await withCards(packs.real, () => {
   assert.deepEqual([other, { ...other, power: '4' }, { ...other, power: '*' }].map(c => isToken(bear, c)), [true, false, false])
   assert(isToken({ ...bear, power: 0, toughness: 0 }, { ...other, power: '*', toughness: '*' }))
 })
+
+// The official symbols: both ways to write one mean the same, and only pictures from Scryfall are used.
+{
+  assert.deepEqual(['U/W', 'W/U', 'w/u', 'G/W/P', '2/R', '10', 'T'].map(symbolKey), ['U/W', 'U/W', 'U/W', 'G/P/W', '2/R', '10', 'T'])
+  const at = name => `https://svgs.scryfall.io/card-symbols/${name}.svg`
+  const data = [['{W/U}', 'WU'], ['{R}', 'R'], ['{Z}', 'Z', true], ['{"}', 'R'], ['{G}', 'G") , url("x']].map(([symbol, name, funny = false]) => ({ symbol, svg_uri: at(name), funny }))
+  assert.deepEqual(addresses({ data: [...data, { symbol: '{B}', svg_uri: 'https://example.org/B.svg', funny: false }] }), [['U/W', at('WU')], ['R', at('R')]])
+}
 
 // The words of each mode, out of the text of a card or of one of its abilities.
 assert.deepEqual(modesIn('{1}, sacrifice this: choose 1: 2 damage to target creature; or draw 1, then discard 1.', 2), ['2 damage to target creature', 'Draw 1, then discard 1'])

@@ -1,10 +1,10 @@
-// Finds card pictures on Scryfall. Only addresses are kept, and nothing is
+// Finds card pictures on Scryfall, and asks it for others, see mana.js. Only addresses are kept, and nothing is
 // stored in this project. Their rules: show whole cards, with artist and
 // copyright line, and do not ask for the same thing again within a day.
 // Questions have a limit, the files of the pictures have none.
 // https://scryfall.com/docs/api
 
-const API = 'https://api.scryfall.com/cards'
+const API = 'https://api.scryfall.com'
 const DAY = 24 * 60 * 60 * 1000
 const KEY = 'pictures-3'
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -40,7 +40,7 @@ function pictureOf(card) {
 let free = Promise.resolve()
 
 /** Asks Scryfall when it is time for the next question. Resolves to the answer, or null for "nothing found". */
-function ask(path, options = {}) {
+export function ask(path, options = {}) {
   let pause = 500
   const answer = free.then(async () => {
     const reply = await fetch(API + path, { ...options, signal: AbortSignal.timeout(20_000) })
@@ -74,7 +74,7 @@ export async function findPictures(wanted, use) {
   for (const part of split(missing, 75)) {
     // Cards with two halves are only found by the name of the first one.
     const identifiers = part.map(({ name, set }) => ({ name: name.split(' // ')[0], ...(set && { set }) }))
-    const { data = [] } = await ask('/collection', {
+    const { data = [] } = await ask('/cards/collection', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({ identifiers }),
@@ -112,7 +112,7 @@ export async function findTokens(tokens, use) {
   tokens.filter(t => cache[t.key]).forEach(give)
   for (const part of split(tokens.filter(t => !cache[t.key]), 10)) {
     const query = `include:extras layout:token (${part.map(({ card }) => tokenQuery(card)).join(' or ')})`
-    const { data = [] } = await ask(`/search?q=${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } }) ?? {}
+    const { data = [] } = await ask(`/cards/search?q=${encodeURIComponent(query)}`, { headers: { Accept: 'application/json' } }) ?? {}
     const fresh = {}
     for (const { key, card } of part) {
       const { keywords = [], abilities = [] } = card
@@ -132,7 +132,7 @@ export async function findTokens(tokens, use) {
 const held = new Map()
 
 /** Resolves to whether the picture is there. */
-function load(url) {
+export function load(url) {
   if (!held.has(url)) {
     held.set(url, new Promise(done => {
       const image = new Image()

@@ -1,6 +1,7 @@
 // A window that finds cards by their name, types, text, colours and cost, and puts them into a deck.
 import * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { cardsIn, leadersOf, withCards } from './decks.js'
+import { asSymbol } from './mana.js'
 import { findPictures } from './pictures.js'
 import { colorNames, h, symbols, termList } from './view.js'
 
@@ -51,9 +52,9 @@ export class CardSearch {
     this.fits = h('input', { type: 'checkbox', name: 'fits', checked: true, onchange: find })
     this.leadsBox = h('label', {}, this.leads, ' Can be the commander')
     this.fitsBox = h('label', { hidden: true }, this.fits, ' Fits your commander')
-    const color = c => h('button.symbol', {
+    const color = c => asSymbol(h('button.symbol', {
       type: 'button', 'data-color': c, 'aria-pressed': 'false', 'aria-label': colorNames[c] ?? 'colourless', title: colorNames[c] ?? 'colourless', onclick: () => this.toggle(c),
-    }, c)
+    }, c), c)
     this.colorButtons = h('div.colors', { role: 'group', 'aria-label': 'Colours' }, [...'WUBRGC'].map(color))
 
     this.told = h('p.small', { role: 'status' })

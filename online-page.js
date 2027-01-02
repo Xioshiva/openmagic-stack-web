@@ -3,6 +3,7 @@
 import { Emotes, picture } from './emotes.js'
 import { BUILT_IN, definitionOf } from './game.js'
 import { copyButton, Lobby, refocus, signsOf } from './lobby.js'
+import { officialSymbols } from './mana.js'
 import { OnlineTable, ropeOf, sentence } from './online-table.js'
 import { packs } from './packs/index.js'
 import { findPictures, findTokens, hold } from './pictures.js'
@@ -45,6 +46,7 @@ export class OnlinePage {
   }
 
   show(room) {
+    officialSymbols(Boolean(this.cards.packs[0].pictures))
     this.levels.length = room.seats.length
     if (room.phase === 'playing' && this.game?.number !== room.game) {
       this.game?.close()
