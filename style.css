@@ -206,7 +206,15 @@ div.pile-zone b { text-align: center; }
 .pic .under { position: absolute; inset: 0; padding: 6px; color: #dfe2e6; font-size: 11px; overflow: hidden; }
 .card.pic img, .big.pic img { position: relative; display: block; width: 100%; height: 100%; border-radius: 4.6%; }
 .card .stats { position: absolute; right: 2px; bottom: 5%; padding: 0 4px; border-radius: 3px; background: #000; color: #fff; font-size: 14px; line-height: 18px; }
-.card .stats.changed { color: #ffa21f; }
+.stats .better { color: #6fe38a; }
+.stats .worse { color: #ff8273; }
+/* What the engine foresees for a creature in the fight. */
+.fate { position: absolute; z-index: 1; top: 34%; left: 50%; translate: -50% -50%; padding: 0 7px; border-radius: 9px; background: #c92a1d; color: #fff; font-size: 12px; font-weight: 700; line-height: 18px; white-space: nowrap; box-shadow: 0 0 0 2px #17181b; }
+.fate.maybe { background: #e8a13a; color: #17181b; }
+.tapped .fate { rotate: -90deg; }
+.prompt .outlook { color: var(--text); font-size: .87rem; }
+/* Only what can be a target stands out while the player chooses one. */
+.targeting :is(.board, .stack) :is(.card, .avatar, .item):not(.can-act, [data-id=announcing]) { filter: brightness(.42); }
 .marks { position: absolute; left: 0; right: 0; top: 34%; display: flex; justify-content: center; gap: 2px; }
 .marks i { font-style: normal; font-weight: 700; font-size: 13px; min-width: 24px; line-height: 22px; border-radius: 12px; text-align: center; background: #d5d8dc; color: #17181b; border: 1px solid #000; }
 .marks [data-kind=green] { background: #7ed067; }

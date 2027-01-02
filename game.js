@@ -254,6 +254,7 @@ export class AnyTable {
     this.outs.clear()
     this.turnNow = 0
     this.skip = null
+    this.letting = new Set()
     this.tappedIn = null
     this.log.push(`--- Game ${game} ---`)
   }
@@ -318,6 +319,38 @@ export class AnyTable {
     if (always) return find(decision.options, always.answer)
     const state = this.without(this.quiet)
     return state === this.state ? undefined : autoChoice(state, this.settings, this.skip, this.tapped)
+  }
+
+  /** The ids of what the player lets resolve one after the other, see `resolveAll`. */
+  letting = new Set()
+
+  /** What lies on top of the stack in a row and is the same each time, such as four times the same trigger. */
+  get inARow() {
+    const { decision, view: { stack } } = this.state
+    if (!this.myTurnToChoose || kindOf(decision)[0] !== 'priority' || !find(decision.options, 'pass')) return []
+    const key = ({ controller, kind, name, parts }) => JSON.stringify([controller, kind, name, parts?.map(p => p.effects)])
+    const first = stack.findLastIndex(s => key(s) !== key(stack.at(-1))) + 1
+    return stack.slice(first).reverse()
+  }
+
+  /** Lets all of these resolve, until something else comes up. */
+  resolveAll() {
+    const all = this.inARow
+    if (all.length < 2) return undefined
+    this.letting = new Set(all.map(s => s.id))
+    return this.choose(this.lettingOption)
+  }
+
+  /** The answer to the question on the table while the player lets things resolve, or undefined. */
+  get lettingOption() {
+    const { decision, view: { stack } } = this.state
+    if (!this.letting.size || !decision || kindOf(decision)[0] !== 'priority') return undefined
+    const last = stack.findLastIndex(s => this.letting.has(s.id))
+    // The player's own triggers that come of it go along, if they aim at nothing.
+    const quiet = s => s.kind === 'triggered' && !s.targets.length && s.controller === this.state.seat
+    if (last >= 0 && stack.slice(last + 1).every(quiet)) return find(decision.options, 'pass')
+    this.letting = new Set()
+    return undefined
   }
 
   /** The permanents that are the only reason for this question, by name. */
@@ -404,6 +437,29 @@ export class AnyTable {
     this.onChange(this)
   }
 
+  /** Takes back what was planned last, or everything. */
+  unplan(everything = false) {
+    if (this.busy || !this.planned.length) return
+    this.planned = everything ? [] : this.planned.slice(0, -1)
+    this.error = null
+    this.onChange(this)
+  }
+
+  /**
+   * The fight that the engine can look ahead at: {plan} for what the player has in mind, {} for the fight as it stands, or
+   * null without one. See `foresee`.
+   */
+  get fightAhead() {
+    const { view } = this.state
+    if (!this.myTurnToChoose || view.result) return null
+    if (this.fightAsked) {
+      const plan = this.planned.map(({ choice: { attack, block } }) => (attack
+        ? { creature: attack.attacker, against: attack.defender } : { creature: block.blocker, against: { object: block.attacker } }))
+      return plan.length || view.combat.length ? { plan } : null
+    }
+    return view.combat.length && ['declare_attackers', 'declare_blockers', 'first_strike_damage'].includes(view.step) ? {} : null
+  }
+
   /** The attacks that are left to plan. Empty when the player has to say what to attack. */
   get attacks() {
     if (!this.myTurnToChoose || !this.fightAsked) return []
@@ -413,10 +469,24 @@ export class AnyTable {
     return goals.size === 1 ? all.filter(o => !planned.includes(o)) : []
   }
 
-  /** Plans to attack with everything. */
-  pickAll() {
+  /** With several opponents, whom several creatures could attack together: [{player, options}]. */
+  get allAt() {
+    if (!this.myTurnToChoose || !this.fightAsked || this.attacks.length) return []
+    const { planned } = this
+    const by = new Map()
+    for (const o of this.state.decision.options) {
+      const player = o.choice.attack?.defender.player
+      if (player !== undefined) by.set(player, [...by.get(player) ?? [], o])
+    }
+    if (by.size < 2) return []
+    return [...by].map(([player, options]) => ({ player, options })).filter(({ options }) => options.length > 1 && options.some(o => !planned.includes(o)))
+  }
+
+  /** Plans to attack with everything, or with these `options` and nothing else for the same creatures. */
+  pickAll(options = this.attacks) {
     if (this.busy) return
-    this.planned = [...this.planned, ...this.attacks]
+    const these = new Set(options.map(fighterOf))
+    this.planned = [...this.planned.filter(o => !these.has(fighterOf(o))), ...options]
     this.error = null
     this.onChange(this)
   }
@@ -741,6 +811,7 @@ export class AnyTable {
   heed(option) {
     if (this.effectAsked) this.decided.add(this.effectAsked)
     const { view, decision } = this.state
+    if (kindOf(decision)[0] === 'priority' && option.choice !== 'pass') this.letting = new Set()
     if (option.choice.tap_for_mana && kindOf(decision)[0] === 'priority') this.tappedIn = `${view.turn} ${view.step}`
     if (!this.endsSkip(option)) return false
     this.skip = null
@@ -837,6 +908,12 @@ export class Table extends AnyTable {
   async payment(option) {
     const request = { type: 'payment', revision: this.state.revision, ...(option && { option: option.index }) }
     return JSON.parse(this.game.handle(0, JSON.stringify(request))).payment ?? null
+  }
+
+  /** How the fight ends if nobody does anything else, in a promise, or null. ahead: see `fightAhead`. */
+  async foresee(ahead) {
+    const answer = JSON.parse(this.game.handle(0, JSON.stringify({ type: 'foresee_fight', revision: this.state.revision, ...ahead })))
+    return answer.type === 'fight_foreseen' ? answer : null
   }
 
   isBot(seat) {
@@ -1029,7 +1106,7 @@ export class Table extends AnyTable {
           if (this.closed) break
           visible = this.ask({ type: 'look' })
         } else {
-          const option = this.quietOption ?? autoChoice(this.state, this.settings, this.skip, this.tapped)
+          const option = this.lettingOption ?? this.quietOption ?? autoChoice(this.state, this.settings, this.skip, this.tapped)
           if (!option) {
             this.notice()
             break
