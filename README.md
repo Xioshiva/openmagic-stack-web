@@ -121,6 +121,13 @@ is, and sends only that number. Browsers allow this only on pages with https, on
 With **Key for a voice program**, the host can let a program tell who speaks, such as a Discord bot in
 the voice channel. Then nobody has to turn on anything.
 
+## A public page
+
+Each change on main also publishes the page as one file with GitHub Pages, after the tests. This begins when
+Pages is switched on in the settings of the repository, under **Pages**, **Source**: **GitHub Actions**. A fork can
+do the same. Many browsers don't let a public page reach a game server in your own network. Open the page that
+the server hands out instead.
+
 ## Files
 
 | File | What it does |
@@ -132,6 +139,7 @@ the voice channel. Then nobody has to turn on anything.
 | `main.js` | Start screen, and connects the parts |
 | `online.js` | The connection to a game server. A copy, see below |
 | `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
+| `credits.js` | Whose work this is, below the start screens |
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
 | `voice.js` | Measures how loud somebody speaks |
 | `decks.js` | Asks the engine about a pack: its formats, its ready-made decks, and lists that somebody pasted |

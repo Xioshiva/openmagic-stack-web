@@ -1,0 +1,13 @@
+// What stands below the start screens: whose work this is, and where to find it.
+import { h } from './view.js'
+
+const UNOFFICIAL = 'An unofficial fan project, not made, approved or endorsed by Wizards of the Coast.'
+
+const link = (href, text) => h('a', { href, target: '_blank', rel: 'noreferrer' }, text)
+
+/** pack: the cards to choose from, if there is a choice. */
+export const credits = pack => h('footer.credits.small', {},
+  h('p', {}, pack?.credit ?? UNOFFICIAL),
+  h('p', {}, 'It is free and open source: ', link('https://github.com/Xioshiva/openmagic-stack', 'the rules engine'),
+    ' for your own games and bots, and ', link('https://github.com/Xioshiva/openmagic-stack-web', 'this page'),
+    '. There are no accounts. Games against bots and your options stay in this browser.'))
