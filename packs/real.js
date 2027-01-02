@@ -66,6 +66,12 @@ export default {
   decks: () => read('decks.txt'),
   easy,
   first,
+  /** What can be drafted, see engine/docs/DRAFT.md: a name, and the file of the engine. */
+  sets: {
+    fdn: { name: 'Foundations', load: () => read('sets/fdn.json') },
+    blb: { name: 'Bloomburrow', load: () => read('sets/blb.json') },
+    m10: { name: 'Magic 2010', load: () => read('sets/m10.json') },
+  },
   pictures: { printings },
   credit: 'An unofficial fan project, not made, approved or endorsed by Wizards of the Coast. Card names, pictures and mana symbols are property of Wizards of the Coast. ©Wizards of the Coast LLC. The pictures and symbols come from Scryfall, which does not endorse it either.',
 }

@@ -122,6 +122,24 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Save record** saves a file that replays the game. Attach it to a bug report. Inside
   another app's preview it shows the record to copy instead.
 
+## Draft
+
+On **Draft** you and up to seven bots each open a pack of Foundations, Bloomburrow or Magic 2010, take one card and pass
+the rest on, until all cards of three packs are taken. Out of yours you build a deck of 40 cards, and then you play
+against the bots, each with the deck that it drafted.
+
+- Click a card to choose it, and **Take it**. A double click does both. On a phone, a tap opens the card first.
+  Your cards so far lie below the pack, sorted by cost.
+- **Hint** marks the card that a bot would take. The bot knows how good the cards were in games between bots,
+  and which colours you have so far.
+- **Build it for me** makes the deck that a bot would play. Or click cards into the deck yourself, and **Add the lands**
+  fills it up to 40 with basic lands that fit your costs. You can have as many basic lands as you like. **Undo** takes
+  back each change.
+- Play one game or a best of three against each bot, in any order. The page counts whom you have beaten. Between two
+  games of a match, and between two matches, you can change your deck.
+- The browser keeps your draft after each card, and the decks with it, also one that is not ready yet. It can only go on
+  with the version of the engine that it began with.
+
 ## Playing with others
 
 Two to six people can play together, with bots in free seats. One of you runs the
@@ -184,6 +202,8 @@ the server hands out instead.
 | `guide.js` | The lessons of a first game, and when each of them comes up |
 | `card-search.js` | The window that finds cards and puts them into a deck. The engine does the search |
 | `deck-field.js` | Draws the choice of a deck, on the start page and in a room |
+| `draft.js` | A draft: packs, picks, the deck, and how the games with it went. Knows nothing about the page |
+| `draft-page.js` | Draws a draft |
 | `sideboard.js` | Which cards go in and out between two games of a match, and the window for it |
 | `deck-import.js` | What to do with a link to a deck, and what was read from a list. The engine reads the lists |
 | `storage.js` | What the browser remembers |
