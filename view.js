@@ -6,6 +6,7 @@ import { choiceOf, fighters, kindOf, modesIn, objectOf, onwards, placeOf, shift,
 import { foretold } from './foresight.js'
 import { few, gained, lost } from './gained.js'
 import { icon } from './icons.js'
+import { asSymbol } from './mana.js'
 import { attackersOf, listed } from './news.js'
 import { Sideboarding, sideWindow } from './sideboard.js'
 import { play, soundOf } from './sounds.js'
@@ -47,9 +48,9 @@ const title = s => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 /** The engine's words for a card that something would happen to, without what the question says already: "Rest in Peace: exile it". */
 export const insteadOf = text => title(text.replace(/^Apply (.+?)(?: first)?(?=:|$)/, '$1').replace(/: If .*? would [^,]*, /, ': ').replace(/ instead\b/, '').replace(/\.$/, ''))
 
-/** Text with symbols such as {2}{G} drawn as small circles. */
+/** Text with symbols such as {2}{G} drawn as small circles, see mana.js. */
 export function symbols(text) {
-  const symbol = s => h('span.symbol', { 'data-color': s[0], title: colorNames[s] ?? s }, s)
+  const symbol = s => asSymbol(h('span.symbol', { 'data-color': s[0], title: colorNames[s] ?? s }, s), s)
   // A cost stays together on one line.
   return (text ?? '').split(/((?:\{[^}]+\})+)/).filter(Boolean).map(part =>
     part[0] === '{' && part.endsWith('}') ? h('span.symbols', {}, part.slice(1, -1).split('}{').map(symbol)) : part)
@@ -1057,14 +1058,14 @@ export class View {
     return h(`section.area${mine ? '.mine' : ''}${seat === this.inFront ? '.front' : ''}${view.active === seat ? '.active' : ''}${p.lost ? '.lost' : ''}`, { 'aria-label': names[seat] }, parts)
   }
 
-  /** Floating mana, poison and commander damage, as coloured circles. */
+  /** Floating mana, poison and commander damage, as coloured circles. Mana can have its official symbol. */
   counters(seat) {
     const { players } = this.state.view
     const p = players[seat]
-    const circle = (n, color, title) => h(`span.count${n ? '' : '.none'}`, { 'data-color': color, title: `${title}: ${n}` }, n || '')
+    const circle = (n, color, title) => h(`span.count${n ? '' : '.none'}`, { 'data-color': color, title: `${title}: ${n}` }, n ? h('b', {}, n) : null)
     const damage = Math.max(0, ...players.flatMap(q => q.commanders.map(c => c.damage[seat] ?? 0)))
     return h('div.counters', {},
-      Object.entries({ ...colorNames, C: 'colorless' }).map(([s, name], i) => circle(p.mana[i], s, `Floating ${name} mana`)),
+      Object.entries({ ...colorNames, C: 'colorless' }).map(([s, name], i) => asSymbol(circle(p.mana[i], s, `Floating ${name} mana`), s)),
       p.poison ? circle(p.poison, 'poison', 'Poison counters, 10 lose the game') : null,
       Object.entries(p.counters ?? {}).filter(([kind]) => kind !== 'poison').map(([kind, n]) => circle(n, 'other', `${title(kind)} counters`)),
       ...standing(p, id => this.nameOf(id)).map(([sign, words]) => h('span.count', { 'data-color': 'other', title: words }, sign)),

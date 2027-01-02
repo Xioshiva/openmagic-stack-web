@@ -8,6 +8,7 @@ import { defaults, definitionOf, steps, Table } from './game.js'
 import { goodStart, Guide } from './guide.js'
 import { waitFor } from './loading.js'
 import { connect, joinScreen } from './lobby.js'
+import { officialSymbols } from './mana.js'
 import { rememberedSeat } from './online.js'
 import { OnlinePage } from './online-page.js'
 import { packs } from './packs/index.js'
@@ -67,6 +68,7 @@ async function aloneScreen() {
 
 async function startScreen() {
   const pack = packs[packId]
+  officialSymbols(Boolean(pack.pictures))
   const pick = (name, options, selected, props = {}) =>
     h('select', { name, ...props }, options.map(([value, label]) => h('option', { value, selected: value === selected }, label)))
   const cards = h('label', {}, 'Cards ', pick('pack', Object.entries(packs).map(([id, p]) => [id, p.name]), packId, {
@@ -374,6 +376,7 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
   const before = root.firstElementChild
   let looks
   let view
+  officialSymbols(Boolean(packs[pack].pictures))
   try {
     await withCards(packs[pack], () => {})
     for (const [i, seat] of seats.entries()) if (guest && seat.bot) guests[i] = await players[guest].join({ seat: i, deck: seat.deck })

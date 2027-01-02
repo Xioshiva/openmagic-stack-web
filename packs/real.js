@@ -1,5 +1,5 @@
 // Real Magic cards. The repository holds only names and rules for the engine;
-// the player's browser gets the pictures from Scryfall.
+// the player's browser gets the pictures and the mana symbols from Scryfall.
 
 /** Which printing to show where the usual one looks out of place: a set code. */
 const printings = {
@@ -67,5 +67,5 @@ export default {
   easy,
   first,
   pictures: { printings },
-  credit: 'An unofficial fan project, not made, approved or endorsed by Wizards of the Coast. Card names and pictures are property of Wizards of the Coast. ©Wizards of the Coast LLC. The pictures come from Scryfall, which does not endorse it either.',
+  credit: 'An unofficial fan project, not made, approved or endorsed by Wizards of the Coast. Card names, pictures and mana symbols are property of Wizards of the Coast. ©Wizards of the Coast LLC. The pictures and symbols come from Scryfall, which does not endorse it either.',
 }
