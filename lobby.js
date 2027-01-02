@@ -2,8 +2,9 @@
 // Names come from strangers. h() never reads text as HTML.
 import { credits } from './credits.js'
 import { DeckField, deckOptions, OWN } from './deck-field.js'
-import { Online } from './online.js'
+import { Online, playAddress } from './online.js'
 import { sentence } from './online-table.js'
+import { dropSeat, keptSeats } from './seats.js'
 import { save, saved, tabStorage } from './storage.js'
 import { ask, h } from './view.js'
 
@@ -18,6 +19,15 @@ const shared = /^https?:$/.test(location.protocol)
 const servedBy = shared && !/\.github\.io$/.test(location.hostname) ? location.host : ''
 /** From such a page, browsers reach only servers with a certificate, apart from some exceptions. */
 const secure = location.protocol === 'https:'
+
+/** The whole address of a server, as a seat has it, or null. */
+function addressOf(typed) {
+  try {
+    return playAddress(typed, secure)
+  } catch {
+    return null
+  }
+}
 
 export const connect = (address, key) =>
   new Online(address, { client: 'browser page', key, secure, storage: tabStorage })
@@ -55,27 +65,57 @@ export const refocus = button => { if (document.activeElement === document.body)
 /** The code in what somebody typed or pasted, which can be a whole link. */
 const codeIn = text => new URLSearchParams(text.split('#')[1] ?? '').get('room') ?? text
 
+const listed = names => new Intl.ListFormat('en').format(names)
+
+/** A way back to each of these seats, see `keptSeats`. onBack(seat) goes there. `forget`: whether the player can also give one up. */
+export const waysBack = (seats, onBack, forget = true) => seats.map(seat => {
+  const { playing, others, name, room } = seat
+  const people = others.length ? ` with ${listed(others)}` : ''
+  const box = h('section.kept.seat', { 'aria-label': `Room ${room}` },
+    h('p', {}, h('strong', {}, playing ? `Your game${people} is not over.` : `You have a seat in the room${people}.`), ` You are ${name} in room ${room}.`),
+    h('div.buttons', {},
+      h('button.main', { type: 'button', onclick: () => onBack(seat) }, playing ? 'Back to the game' : 'Back to the room'),
+      forget && h('button.quiet', { type: 'button', onclick: () => { dropSeat(seat); box.remove() } }, 'Forget it')))
+  return box
+})
+
+/** The room that the address of this page invites to, or null: {room, server}. */
+export function invitation() {
+  const link = new URLSearchParams(location.hash.slice(1))
+  const room = link.get('room')?.trim()
+  return room ? { room, server: link.get('server') ?? servedBy } : null
+}
+
 /**
- * The screen to find a room.
+ * The screen to find a room, or to come into the one of an invitation.
  * modes: the buttons to change between playing alone and with others.
  * problem: why the player is here again, or ''.
  * onSeat(online): called with a connection that has a seat.
+ * onBack(seat): goes back to a seat that the player had before.
+ * onOther(): the player wants something else than the invitation.
  */
-export function joinScreen({ modes, problem = '', onSeat }) {
-  const link = new URLSearchParams(location.hash.slice(1))
+export function joinScreen({ modes, problem = '', onSeat, onBack, onOther }) {
+  const invited = invitation()
+  /** A link without a server on a page that is not from one: the player has to know where it is. */
+  const known = Boolean(invited?.server)
+  const seats = keptSeats().filter(s => !known || s.room === invited.room.toUpperCase() && s.address === addressOf(invited.server))
   const input = (name, props) => h('input', { name, autocomplete: 'off', spellcheck: false, ...props })
   const address = input('address', {
     size: 26, placeholder: secure ? 'such as play.example.org' : 'such as 192.168.1.5:7777',
-    value: link.get('server') ?? (link.has('room') && servedBy ? servedBy : saved('online-address') ?? servedBy),
+    value: invited?.server || (saved('online-address') ?? servedBy),
   })
-  const name = input('name', { size: 16, maxLength: 24, placeholder: 'Player', value: saved('online-name') ?? '' })
-  const code = input('code', { size: 10, placeholder: 'KXP7QD', value: link.get('room') ?? '', 'aria-label': 'Code of the room' })
+  const usual = saved('online-name') ?? ''
+  // Somebody else may want to play on the same computer.
+  const name = input('name', { size: 16, maxLength: 24, value: known && seats.some(s => s.name === usual) ? '' : usual })
+  const code = input('code', { size: 10, placeholder: 'KXP7QD', value: invited?.room ?? '', 'aria-label': 'Code of the room' })
   const key = input('key', { size: 16, type: 'password' })
   const keyField = h('label', { hidden: true }, "The server's key ", key)
   const note = h('p.problem', { role: 'alert' }, problem)
 
   const enter = async (button, how) => {
-    note.textContent = ''
+    const called = name.value.trim()
+    note.textContent = called ? '' : 'Write your name first, so that the others know who you are.'
+    if (!called) return name.focus()
     const label = button.textContent
     for (const b of [join, make]) b.disabled = true
     button.textContent = 'Connecting…'
@@ -83,8 +123,8 @@ export function joinScreen({ modes, problem = '', onSeat }) {
     try {
       online = connect(address.value, key.value)
       save('online-address', address.value.trim())
-      save('online-name', name.value.trim())
-      await how(online, name.value.trim() || 'Player')
+      save('online-name', called)
+      await how(online, called)
       onSeat(online)
     } catch (e) {
       online?.close()
@@ -104,10 +144,23 @@ export function joinScreen({ modes, problem = '', onSeat }) {
   }
   offer()
   code.addEventListener('input', offer)
+  const back = waysBack(seats, onBack, !known)
+  // Whoever comes with a link has only to say who they are.
+  if (invited) setTimeout(() => (back[0]?.querySelector('button') ?? (name.value ? join : name)).focus())
+  if (known) {
+    const playing = seats.some(s => s.playing)
+    return h('div.start.invited', { onkeydown: e => { if (e.key === 'Enter' && e.target === name) join.click() } },
+      h('h1', {}, 'OpenMagic Stack'), h('h2', {}, 'You are invited to a game'), back,
+      // Nobody else gets into a running game.
+      playing ? null : h('div.fields', {}, h('label', {}, back.length ? 'Or come in as somebody else ' : 'Your name ', name), join),
+      note, h('button.quiet', { type: 'button', onclick: onOther }, 'Play something else'),
+      h('p.small', {}, `This is room ${invited.room.toUpperCase()} on the game server ${invited.server}. The server knows your name, your deck and what you write there.`),
+      credits())
+  }
   const screen = h('div.start', {
     onkeydown: e => { if (e.key === 'Enter' && e.target.matches('input')) (code.value && e.target !== key ? join : make).click() },
   },
-    h('h1', {}, 'OpenMagic Stack'), modes,
+    h('h1', {}, 'OpenMagic Stack'), modes, back,
     h('p', {}, 'Play with two to six people, with bots in free seats. One of you makes a room and gives its code to the others.'),
     h('div.fields', {}, h('label', {}, 'Server ', address), h('label', {}, 'Your name ', name)),
     h('div.ways', {},
@@ -119,10 +172,11 @@ export function joinScreen({ modes, problem = '', onSeat }) {
       '. The server knows your name, your deck and what you write here.',
       secure && !servedBy && ' Many browsers don\'t let this page reach a server in your own network. Open the address that the server shows instead.'),
     credits())
-  // Whoever comes with a link has only to say who they are.
-  if (link.has('room')) setTimeout(() => (name.value ? join : name).focus())
   return screen
 }
+
+/** At such an address, others would only find their own computer. */
+const onlyHere = /^(localhost|127\.[\d.]+|\[::1\])$/.test(location.hostname)
 
 /** A link that opens this page with the code filled in, if it is not a file. */
 function linkTo({ url, seat }) {
@@ -193,13 +247,14 @@ export class Lobby {
       h('label', {}, 'Match ', this.length), h('label', {}, 'Time limit ', this.clock),
       h('label', {}, 'Bots play ', this.pace), h('label', {}, this.locked, ' Nobody else can come in')))
 
-    this.start = h('button', { type: 'button', onclick: () => this.act('start') }, 'Start the game')
+    this.start = h('button', { type: 'button', onclick: () => this.begin() }, 'Start the game')
     this.waits = h('p', { role: 'status' })
     this.problem = h('p.problem', { role: 'alert' })
 
     this.element = h('div.lobby', {},
       h('header', {},
-        h('div', {}, h('h1', {}, 'Room ', h('output.code', { title: 'The code of this room' }, code)), h('p.small', {}, 'Whoever has this code can join.')),
+        h('div', {}, h('h1', {}, 'Room ', h('output.code', { title: 'The code of this room' }, code)), h('p.small', {}, 'Whoever has this code can join.',
+          link && onlyHere && ` The link only works on this computer. For others, write its address in your network instead of ${location.hostname}.`)),
         h('div.buttons', {}, copyButton('Copy the code', () => code), link ? copyButton('Copy a link', () => link) : null,
           h('button.quiet', { type: 'button', onclick: onLeave }, 'Leave the room'))),
       h('div.main-part', {},
@@ -218,7 +273,8 @@ export class Lobby {
   update(room) {
     const host = room.host === room.you
     const me = room.seats[room.you]
-    const others = room.seats.filter(s => s.kind === 'player' && !s.ready).map(s => (s === me ? 'you' : s.name))
+    const first = room.seats[room.host]
+    const others = room.seats.filter(s => s.kind === 'player' && !s.ready && s !== first).map(s => (s === me ? 'you' : s.name))
     const taken = room.seats.filter(s => s.kind !== 'free').length
 
     const { key } = document.activeElement?.dataset ?? {}
@@ -228,15 +284,19 @@ export class Lobby {
     this.bots.hidden = !host
     this.addBot.disabled = taken === room.seats.length
     this.fillDecks(room.options.format)
+    // Whoever starts the game is ready then.
+    this.element.classList.toggle('guest', !host)
+    this.ready.hidden = host
     this.ready.textContent = me.ready ? 'Not ready after all' : 'I am ready'
     this.ready.classList.toggle('main', !me.ready)
     this.showRules(room.options, host, taken)
     this.start.hidden = !host
-    this.start.disabled = taken < 2 || others.length > 0
-    this.start.classList.toggle('main', me.ready)
+    this.start.disabled = this.beginning || taken < 2 || others.length > 0
+    this.start.classList.toggle('main', !this.start.disabled)
     this.waits.textContent = taken < 2 ? `A game needs two players. Wait for somebody${host ? ', or add a bot' : ''}.`
       : others.length ? `Not ready yet: ${others.join(', ')}.`
-      : host ? 'Everybody is ready.' : `Everybody is ready. ${room.seats[room.host]?.name} starts the game.`
+      : host ? 'Everybody is ready.'
+      : first?.connected === false ? `${first.name} starts the game, but is not connected at the moment.` : `Waiting for ${first?.name} to start the game.`
   }
 
   seat(s, i, room) {
@@ -249,8 +309,8 @@ export class Lobby {
     }
     return h('li', {}, who,
       i === room.you ? h('span.small', {}, 'you') : null, i === room.host ? h('span.small', {}, 'host') : null, signsOf(s),
-      h('span.deck.small', {}, deck ?? (s.kind === 'player' ? 'no deck yet' : '')),
-      s.kind === 'player' ? h(`span.state${s.ready ? '.yes' : ''}`, {}, s.ready ? 'ready' : 'not ready') : null,
+      h('span.deck.small', {}, deck ?? (s.kind === 'player' && i !== room.host ? 'no deck yet' : '')),
+      s.kind === 'player' && i !== room.host ? h(`span.state${s.ready ? '.yes' : ''}`, {}, s.ready ? 'ready' : 'not ready') : null,
       host && i !== room.you && s.kind !== 'free' ? h('button.quiet', { type: 'button', 'data-key': `remove ${i}`, 'aria-label': `Remove ${s.name}`, onclick: remove }, 'Remove') : null)
   }
 
@@ -287,6 +347,13 @@ export class Lobby {
     const { room } = this.online
     if (room.seats[room.you].ready) return this.act('ready', { ready: false })
     this.ready.disabled = true
+    await this.handIn()
+    this.ready.disabled = false
+    refocus(this.ready)
+  }
+
+  /** Gives the server the deck and says that the player is ready. Returns whether that worked. */
+  async handIn() {
     this.problems.replaceChildren()
     try {
       const { name, list } = await this.deck.take()
@@ -296,14 +363,24 @@ export class Lobby {
       save('online-deck', { name, list, own: this.deck.own })
       this.onDeck(list)
       await this.online.request('ready', { ready: true })
+      return true
     } catch (e) {
       const all = e.problems?.length ? e.problems.map(p => p.message) : [e.message]
       this.problems.replaceChildren(...all.slice(0, 8).map(message => h('li', {}, `${sentence({ message })}.`)),
         ...(all.length > 8 ? [h('li', {}, `And ${all.length - 8} more.`)] : []))
-    } finally {
-      this.ready.disabled = false
-      refocus(this.ready)
+      this.problems.scrollIntoView({ block: 'nearest' })
+      return false
     }
+  }
+
+  /** The host does both at once. */
+  async begin() {
+    this.beginning = true
+    this.start.disabled = true
+    if (await this.handIn()) await this.act('start')
+    this.beginning = false
+    this.update(this.online.room)
+    refocus(this.start)
   }
 
   async putBot() {
