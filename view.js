@@ -1698,7 +1698,7 @@ export class View {
         check('explain', 'Explain the words on cards'),
         Object.keys(this.table.guests).length ? check('reasons', 'Show what the AI thinks') : null,
         // It holds all hidden cards, so a server hands it out after the game.
-        online && !view.result ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
+        online && !(match ? match.result : view.result) ? null : h('button.quiet', { onclick: this.onSave, title: 'A file that replays this game, for bug reports' }, 'Save record'),
         this.looks.credit ? h('p.small', {}, this.looks.credit) : null),
       online ? null : leave ? h('button.quiet', { onclick: this.onLeave }, 'Leave') : h('button.quiet', { onclick: () => this.concede(), 'data-key': 'concede' }, this.table.between ? 'Concede the match' : 'Concede'))
   }

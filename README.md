@@ -114,6 +114,8 @@ The page as one file works as well: choose **Play with others** and type the add
 
 - Whoever makes the room is its host and gives its code, or the link, to the others. The host chooses the
   format and the time limit, puts bots into free seats, and starts the game.
+- Two players can play a best of three. After each game, both change their decks as in a game alone. With a time limit,
+  they have three minutes for it. Whoever is away for so long plays on with the deck from before.
 - Everybody chooses a deck of this page or pastes their own list, and says that they are ready.
 - If the connection is lost, the page comes back by itself, also after you load it again. Meanwhile,
   the host can let a bot play for whoever is away.

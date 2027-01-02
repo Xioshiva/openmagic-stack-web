@@ -32,7 +32,7 @@ const address = program ? `127.0.0.1:${20000 + process.pid % 10000}` : 'stand-in
 // ---- The stand-in ----
 
 /** One room with two seats and no bots. It says what docs/PROTOCOL.md of the server says, as far as a game needs it. */
-const room = { seats: [], game: null, number: 0, seen: [0, 0] }
+const room = { seats: [], game: null, number: 0, seen: [0, 0], options: { format: 'open', seats: 2, best_of: 1 } }
 
 class StandInSocket {
   constructor() {
@@ -95,10 +95,14 @@ class StandInSocket {
         showRoom()
         return show(this.seat)
       case 'deck': seat.deck = JSON.parse(engine.parseDeck(m.list)); return done()
+      case 'options':
+        Object.assign(room.options, m.options)
+        done()
+        return showRoom()
       case 'prefs': seat.prefs = m; return
       case 'start':
         room.number++
-        room.game = new engine.GameSession(JSON.stringify({ format: 'open', seed: room.number, seats: room.seats.map(({ name, deck }) => ({ name, deck })) }))
+        room.game = new engine.GameSession(JSON.stringify({ format: 'open', seed: room.number, best_of: room.options.best_of, seats: room.seats.map(({ name, deck }) => ({ name, deck })) }))
         room.seen = [0, 0]
         room.asked = -1
         done()
@@ -106,7 +110,8 @@ class StandInSocket {
         return goOn()
       case 'choose': return act({ type, revision: m.revision, option: m.option })
       case 'take_back': return act({ type, revision: m.revision })
-      case 'concede': return act({ type })
+      case 'concede': case 'concede_match': return act({ type })
+      case 'sideboard': return act({ type, main: m.main, sideboard: m.sideboard })
       case 'cards': {
         const names = JSON.parse(engine.cardNames())
         this.say({ type: 'cards', cards: Object.fromEntries(m.cards.map(n => [n, JSON.parse(engine.card(names[n]))])) })
@@ -120,7 +125,7 @@ class StandInSocket {
 function showRoom() {
   const seats = room.seats.map(s => ({ kind: 'player', name: s.name, connected: Boolean(s.socket), ready: true, deck: null, stand_in: null, left: false }))
   const phase = !room.game ? 'lobby' : room.game.waitingFor() === undefined ? 'over' : 'playing'
-  room.seats.forEach((s, you) => s.socket?.say({ type: 'room', room: 'AAAAAA', phase, game: room.number, host: 0, you, options: { format: 'open', seats: 2 }, seats }))
+  room.seats.forEach((s, you) => s.socket?.say({ type: 'room', room: 'AAAAAA', phase, game: room.number, host: 0, you, options: room.options, seats }))
 }
 
 const look = seat => JSON.parse(room.game.handle(seat, JSON.stringify({ type: 'look', seen: room.seen[seat] })))
@@ -138,7 +143,8 @@ function goOn() {
     const { prefs } = room.seats[seat]
     const update = look(seat)
     const settings = prefs && { stops: prefs.stops, stopAt: prefs.stop_at, fullControl: prefs.full_control, autoPay: prefs.auto_pay }
-    const option = room.asked !== update.revision && prefs && autoChoice(update, settings, prefs.skip)
+    // Between two games of a match, it waits for a deck.
+    const option = update.decision && room.asked !== update.revision && prefs && autoChoice(update, settings, prefs.skip)
     room.asked = update.revision
     if (!option) break
     room.game.handle(seat, JSON.stringify({ type: 'choose', revision: update.revision, option: option.index }))
@@ -338,6 +344,60 @@ async function hush(players) {
   for (const p of players) p.table.close()
 }
 
+/** A best of three. Ann changes her deck after the first game, and nothing of that game counts in the next one. */
+async function match(players) {
+  const [ann, ben] = players
+  await ann.online.request('options', { options: { best_of: 3 } })
+  await start(players, '30 Mountain\n30 Cindermaw Berserker\n\nSideboard\n4 Rushing Raider')
+  const isOn = game => until(`game ${game}`, () => players.every(p => p.table.match?.game === game && !p.table.between))
+  const isBetween = () => until('the end of a game', () => players.every(p => p.table.between))
+  await isOn(1)
+  assert.deepEqual([ann.table.match.best_of, ann.table.match.wins], [3, [0, 0]])
+  while (!ann.table.myTurnToChoose || kindOf(ann.table.state.decision)[0] !== 'priority' || ann.table.state.view.active !== 0) {
+    for (const p of players) if (p.table.myTurnToChoose) await p.table.choose(easy(p.table))
+    await wait(1)
+  }
+  await ann.table.skipTo('end')
+  ann.table.concede()
+  await isBetween()
+  const { ending, between } = ann.table
+  assert.deepEqual([ending.title, ending.next, ann.table.nextIsMine, ann.table.myTurnToChoose], ['Ben wins game 1', true, true, false])
+  assert.equal(ending.players[0].words, `gave up in turn ${ann.table.turnNow}`)
+  assert.deepEqual(between.deck, { main: [['Mountain', 30], ['Cindermaw Berserker', 30]], sideboard: [['Rushing Raider', 4]] })
+
+  // A deck that is not allowed changes nothing, and says why.
+  await ann.table.nextGame({ main: [['Mountain', 60]], sideboard: [] })
+  assert(ann.table.error && ann.table.nextIsMine)
+  await ann.table.nextGame({ main: [['Mountain', 30], ['Cindermaw Berserker', 26], ['Rushing Raider', 4]], sideboard: [['Cindermaw Berserker', 4]] })
+  assert.equal(ann.table.error, null)
+  await until('what Ben hears of it', () => ben.table.between.ready[0])
+  assert(!ann.table.nextIsMine && ben.table.nextIsMine)
+  assert.deepEqual(ben.table.between.deck, between.deck)
+  // Somebody who comes back between two games still sees the end of the last one.
+  if (program) {
+    await ben.online.comeBack()
+    await until('the way back', () => ben.table.online.connected && ben.table.nextIsMine)
+  }
+  await ben.table.nextGame()
+  await isOn(2)
+  for (const p of players) {
+    assert.deepEqual([p.table.match.wins, p.table.outs.size, p.table.skip, p.table.ending], [[0, 1], 0, null, null])
+    assert.deepEqual(p.table.log.filter(line => line.startsWith('--- Game')), ['--- Game 1 ---', '--- Game 2 ---'])
+  }
+  // Whoever lost chooses who begins.
+  await ann.turn()
+  assert.equal(kindOf(ann.table.state.decision)[0], 'first_turn')
+  ben.table.concede()
+  await isBetween()
+  await Promise.all(players.map(p => p.table.nextGame()))
+  await isOn(3)
+  ben.table.concedeMatch()
+  await until('the end of the match', () => players.every(p => p.table.match.result))
+  assert.deepEqual([ann.table.ending.title, ann.table.ending.next, ann.table.standing], ['You win the match!', false, 'You won 2 to 1'])
+  for (const p of players) p.table.close()
+  await ann.online.request('options', { options: { best_of: 1 } })
+}
+
 /** An answer that does as little as possible. */
 const easy = table => {
   const { options } = table.state.decision
@@ -428,6 +488,7 @@ try {
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })
   await scry(players)
   await hush(players)
+  await match(players)
 
   // With full control, every step asks. Stops and skipping work as in a game alone.
   for (const p of players) Object.assign(p.settings, { stops: 'useful', autoPay: true })

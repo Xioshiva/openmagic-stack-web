@@ -13,6 +13,7 @@ const clocks = [
   ['30 s each time, 10 min in reserve', { free_s: 30, reserve_s: 600 }],
   ['60 s each time, 20 min in reserve', { free_s: 60, reserve_s: 1200 }],
 ]
+const lengths = [['one game', 1], ['best of three', 3]]
 const speeds = [['slow', 900], ['normal', 400], ['instant', 0]]
 
 /** Whether others can open the address of this page, too. */
@@ -181,11 +182,16 @@ export class Lobby {
     this.format = select('format', { onchange: change('format') })
     this.format.append(...welcome.formats.map(f => h('option', { value: JSON.stringify(f.id) }, f.name)))
     this.count = select('seats', { onchange: change('seats') })
+    this.length = select('best_of', {
+      onchange: change('best_of'),
+      title: 'In a best of three, whoever wins two games wins the match. Between them, you can exchange cards with your sideboard',
+    })
     this.clock = select('clock', { onchange: change('clock') })
     this.pace = select('pace', { onchange: change('pace_ms') })
     this.locked = h('input', { type: 'checkbox', name: 'locked', onchange: e => this.setOptions({ locked: e.target.checked }) })
     this.rules = h('fieldset', {}, h('legend', {}, 'Rules of this room'), h('div.fields', {},
-      h('label', {}, 'Format ', this.format), h('label', {}, 'Seats ', this.count), h('label', {}, 'Time limit ', this.clock),
+      h('label', {}, 'Format ', this.format), h('label', {}, 'Seats ', this.count),
+      h('label', {}, 'Match ', this.length), h('label', {}, 'Time limit ', this.clock),
       h('label', {}, 'Bots play ', this.pace), h('label', {}, this.locked, ' Nobody else can come in')))
 
     this.start = h('button', { type: 'button', onclick: () => this.act('start') }, 'Start the game')
@@ -333,6 +339,9 @@ export class Lobby {
     const most = Math.min(6, Number(format?.max_players) || 6)
     const counts = [2, 3, 4, 5, 6].filter(n => n <= most && n >= taken).map(n => [n, n])
     fill(this.count, counts, now.seats)
+    // A match is for two players, and formats with commanders have no sideboards. An older server knows no matches.
+    this.length.parentNode.hidden = !now.best_of || Boolean(format?.commander) || taken > 2
+    fill(this.length, lengths, now.best_of ?? 1)
     fill(this.clock, clocks, now.clock ?? null)
     fill(this.pace, speeds, now.pace_ms)
     this.locked.checked = Boolean(now.locked)
@@ -340,8 +349,11 @@ export class Lobby {
 
   async setOptions(change) {
     const { room } = this.online
-    const options = { ...room.options, ...change }
-    if (await this.act('options', { options })) save('online-options', { ...options, locked: false })
+    // Only what changes: a best of three has two seats, and more seats end it, so the server has to know what was meant.
+    if (await this.act('options', { options: change })) {
+      const { best_of: _, ...options } = { ...room.options, ...change, locked: false }
+      save('online-options', options)
+    }
     // Shows again what is true, if it did not work.
     else this.update(this.online.room)
   }
