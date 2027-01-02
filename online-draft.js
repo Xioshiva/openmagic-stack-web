@@ -76,6 +76,7 @@ export class OnlineDraftPage extends DraftPage {
   /**
    * options: as for DraftPage, but what belongs to playing against the bots is not needed. online: the connection.
    * changing: whether the player wants another deck than the one that they have. onDone(): called once the server has their deck.
+   * onDraw(): called when this page shows something else.
    */
   constructor(root, { online, ...options }) {
     const drafting = new OnlineDrafting(online)
@@ -83,8 +84,20 @@ export class OnlineDraftPage extends DraftPage {
   }
 
   async finish() {
+    // After a second click nothing is done yet.
+    if (this.busy) return
     await super.finish()
     if (!this.problem) this.onDone()
+  }
+
+  draw() {
+    super.draw()
+    this.onDraw()
+  }
+
+  /** Whether the player works on another deck than the one that the server has. */
+  get rebuilds() {
+    return this.changing && this.drafting.state.stage !== 'picking'
   }
 
   /** For whom this player waits, if they have nothing to do. */

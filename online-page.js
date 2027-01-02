@@ -114,7 +114,11 @@ export class OnlinePage {
 
   /** After a draft, between the games. Until the player is done, the others wait. */
   async changeDeck() {
-    await this.online.request('ready', { ready: false })
+    try {
+      await this.online.request('ready', { ready: false })
+    } catch (e) {
+      return this.chat.note(`${sentence(e)}.`)
+    }
     this.openDraft(this.online.room, true)
     this.draft.update(this.online.room)
   }
@@ -382,6 +386,7 @@ class OnlineDraft extends Around {
         this.view = new OnlineDraftPage(this.place, {
           online: this.online, title, cardOf, explain: page.looks.explain, pictures, changing,
           onDone: () => { if (this.online.room.phase !== 'drafting') page.toLobby() },
+          onDraw: () => this.view && this.showPeople(),
           ...(changing && this.way),
         })
       }
@@ -409,7 +414,6 @@ class OnlineDraft extends Around {
     const { draft } = this.online
     if (this.closed || !draft) return
     const seatOf = ({ name }) => draft.seats.find(s => s.name === name)
-    super.update(room, s => seatOf(s) && h('span.small', {}, doing(draft, seatOf(s))))
     // Since when somebody does the same thing.
     room.seats.forEach((s, i) => {
       const { cards, packs, ready } = seatOf(s) ?? {}
@@ -425,6 +429,17 @@ class OnlineDraft extends Around {
       this.online.request('ready', { ready: false }).catch(() => {})
     }
     document.title = draft.pack ? '● Your pick' : pageTitle
+    this.showPeople()
+  }
+
+  /** Who is there, and what they do. */
+  showPeople() {
+    const { draft, room } = this.online
+    if (this.closed || !draft) return
+    super.update(room, (s, i) => {
+      const seat = draft.seats.find(one => one.name === s.name)
+      return seat && h('span.small', {}, i === room.you && this.view?.rebuilds ? 'builds a deck' : doing(draft, seat))
+    })
     this.showSlow()
   }
 
