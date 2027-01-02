@@ -109,8 +109,9 @@ const find = (options, name) => options.find(o => o.choice === name)
  * settings.autoPay: let the engine pay mana costs, unless it costs life; "always" even then
  * skip: {turn, step}, the step the player wants to go on to. Without `step`,
  * the player skips the rest of that turn.
+ * tapped: whether the player tapped something for mana in this step, before there was anything to pay
  */
-export function autoChoice(state, settings, skip) {
+export function autoChoice(state, settings, skip, tapped = false) {
   const { decision, view } = state
   // The player whose decision it is, also if somebody else makes it.
   const seat = decision.acts_for ?? state.seat
@@ -137,8 +138,11 @@ export function autoChoice(state, settings, skip) {
   const theirs = top && top.controller !== seat
   // No step ends before everybody has passed on an empty stack, so this misses none.
   if (stop && !top) return undefined
-  if (skipping) return theirs && canAct ? undefined : pass
-  if (settings.stops === 'always' || way === 'there') return undefined
+  // Mana that is lost at the end of the step should not go without a word.
+  const leaves = view.players?.[seat].mana_leaves?.some(n => n)
+  const loses = !top && canAct && leaves
+  if (skipping) return theirs && canAct || loses ? undefined : pass
+  if (settings.stops === 'always' || way === 'there' || loses || tapped && leaves) return undefined
   if (settings.endTurn && !top && view.active === seat && view.step === 'postcombat_main') return undefined
   if (theirs && shows && aimsAt(top, view, seat)) return undefined
   if (!canAct) return pass
@@ -188,6 +192,13 @@ export class AnyTable {
   hit = null
   goOn() {}
 
+  /** Whether the player tapped something for mana in this step, before there was anything to pay. */
+  tappedIn = null
+  get tapped() {
+    const { view } = this.state
+    return this.tappedIn === `${view.turn} ${view.step}`
+  }
+
   /** The match of several games that this game belongs to, or null: see "Matches" in engine/docs/SESSION.md. */
   get match() {
     return this.state?.match ?? null
@@ -210,6 +221,7 @@ export class AnyTable {
     this.outs.clear()
     this.turnNow = 0
     this.skip = null
+    this.tappedIn = null
     this.log.push(`--- Game ${game} ---`)
   }
 
@@ -272,7 +284,7 @@ export class AnyTable {
     const always = this.always.get(this.effectAsked)
     if (always) return find(decision.options, always.answer)
     const state = this.without(this.quiet)
-    return state === this.state ? undefined : autoChoice(state, this.settings, this.skip)
+    return state === this.state ? undefined : autoChoice(state, this.settings, this.skip, this.tapped)
   }
 
   /** The permanents that are the only reason for this question, by name. */
@@ -282,7 +294,7 @@ export class AnyTable {
     const used = new Set(decision.options.filter(o => !o.choice.tap_for_mana).map(objectOf))
     const names = new Set(view.battlefield.filter(c => used.has(c.id) && c.now.name).map(c => c.now.name))
     const state = this.without(new Set([...this.quiet, ...names]))
-    return state !== this.state && autoChoice(state, this.settings, this.skip) ? [...names].filter(n => !this.quiet.has(n)) : []
+    return state !== this.state && autoChoice(state, this.settings, this.skip, this.tapped) ? [...names].filter(n => !this.quiet.has(n)) : []
   }
 
   /** No more questions because of `hushed`, and none now. */
@@ -695,6 +707,8 @@ export class AnyTable {
   /** Every answer of the player comes by here, before the engine hears of it. Returns whether it ends the skipping. */
   heed(option) {
     if (this.effectAsked) this.decided.add(this.effectAsked)
+    const { view, decision } = this.state
+    if (option.choice.tap_for_mana && kindOf(decision)[0] === 'priority') this.tappedIn = `${view.turn} ${view.step}`
     if (!this.endsSkip(option)) return false
     this.skip = null
     return true
@@ -952,7 +966,7 @@ export class Table extends AnyTable {
           if (this.closed) break
           visible = this.ask({ type: 'look' })
         } else {
-          const option = this.quietOption ?? autoChoice(this.state, this.settings, this.skip)
+          const option = this.quietOption ?? autoChoice(this.state, this.settings, this.skip, this.tapped)
           if (!option) {
             this.notice()
             break

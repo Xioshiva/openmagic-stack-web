@@ -461,6 +461,23 @@ await withCards(packs.real, async () => {
   assert.match(four.ending.why, /^It was over in turn/)
 }
 
+// The player can tap a land before there is anything to pay, while the engine pays for everything else. The game waits for
+// them in that step, also if they can't use the mana, and they can take it back.
+{
+  const seats = [{ name: 'Ann', deck: { main: [['Forest', 40]] } }, { name: 'Bot', deck: { main: [['Forest', 40]] }, bot: 'rules' }]
+  const table = new Table(engine, { format: 'open', seed: 5, first_player: 0, seats }, { ...defaults, delay: 0 }, () => {})
+  await table.run()
+  const option = name => table.state.decision.options.find(o => choiceOf(o)[0] === name)
+  await table.choose(option('keep'))
+  await table.choose(option('play_land'))
+  const { step } = table.state.view
+  const land = () => table.state.view.battlefield.find(c => c.now.controller === 0)
+  await table.choose(option('tap_for_mana'))
+  assert(land().tapped && table.state.view.step === step && table.state.can_take_back)
+  await table.takeBack()
+  assert(!land().tapped && table.state.view.step === step && option('tap_for_mana'))
+}
+
 // What others aim at the player is shown, also if there is no answer to it, but not while the player skips the turn.
 {
   const ask = (targets, more, skip) => autoChoice({
@@ -515,6 +532,18 @@ assert.equal(autoChoice(state('precombat_main'), settings, upkeep), undefined)
   assert.equal(onwards({ step: 'declare_attackers', attacked: true, combat: [] }), 'Go to blocks')
   assert.equal(onwards({ step: 'declare_attackers', combat: [] }), undefined)
   assert.equal(onwards({ step: 'upkeep', combat: [] }), undefined)
+}
+
+// Mana that is lost at the end of the step does not go without a word. With nothing to use it for, that is only about
+// what the player tapped on purpose.
+{
+  const draw = (mana, tapped, options, skip) => {
+    const s = state('draw')
+    const decision = { ...s.decision, options: s.decision.options.slice(0, options) }
+    return autoChoice({ ...s, view: { ...s.view, players: [{ mana_leaves: [0, 0, 0, mana, 0, 0] }] }, decision }, settings, skip, tapped) === undefined
+  }
+  for (const skip of [null, { turn: 3 }]) assert(draw(1, false, 2, skip) && !draw(0, true, 2, skip) && !draw(1, false, 1, skip))
+  assert(draw(1, true, 1) && !draw(0, true, 1))
 }
 
 // Stops ask on an empty stack, in the turns that they are for, also on the way to somewhere else.
