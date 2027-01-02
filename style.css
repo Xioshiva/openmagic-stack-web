@@ -20,6 +20,7 @@ button.quiet { background: none; border-color: var(--line); }
 select, input:not([type=checkbox]), textarea { background: #1b1c20; border: 1px solid var(--line); border-radius: 4px; padding: 5px 8px; }
 .notice { max-width: 60ch; margin: 20vh auto; padding: 0 16px; }
 .hint, .small { color: var(--soft); font-size: .87rem; }
+.credits { display: grid; gap: 6px; max-width: 80ch; padding-top: 14px; border-top: 1px solid var(--line); }
 .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .search { display: flex; gap: 6px; }
 

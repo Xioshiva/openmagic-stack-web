@@ -1,6 +1,7 @@
 // The start screen, and the wiring between engine, game and view.
 import init, * as engine from './engine/crates/wasm/pkg/rules_wasm.js'
 import { CardSearch } from './card-search.js'
+import { credits } from './credits.js'
 import { DeckField } from './deck-field.js'
 import { formatInWords, readList, readyDecks, withCards } from './decks.js'
 import { defaults, definitionOf, steps, Table } from './game.js'
@@ -56,7 +57,9 @@ async function aloneScreen() {
     await ready
   } catch (e) {
     root.replaceChildren(h('div.start', {}, modes('alone'),
-      h('p', {}, `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`)))
+      h('p', {}, typeof DecompressionStream === 'undefined'
+        ? 'This browser is too old for the game. One from 2023 or later can play it.'
+        : `The rules engine did not load (${e.message}). Build it with engine/crates/wasm/build.sh web and open this page through a web server; see README.md.`)))
     return
   }
   await startScreen()
@@ -151,7 +154,7 @@ async function startScreen() {
     more,
     h('p.problem', { role: 'alert' }),
     start,
-    h('p.small', {}, pack.credit ?? 'Unofficial fan project, not affiliated with Wizards of the Coast.'))
+    credits(pack))
   for (const name of ['name', 'who', 'first', 'opponents', 'bot']) {
     const field = form.elements[name]
     if (field.options ? [...field.options].some(o => o.value === last[name]) : last[name]) field.value = last[name]

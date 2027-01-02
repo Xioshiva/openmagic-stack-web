@@ -67,5 +67,5 @@ export default {
   easy,
   first,
   pictures: { printings },
-  credit: 'Card names and pictures belong to Wizards of the Coast. Pictures come from Scryfall. This is an unofficial fan project, not approved by either.',
+  credit: 'An unofficial fan project, not made, approved or endorsed by Wizards of the Coast. Card names and pictures are property of Wizards of the Coast. ©Wizards of the Coast LLC. The pictures come from Scryfall, which does not endorse it either.',
 }

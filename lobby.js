@@ -1,12 +1,11 @@
 // The screens around a game with others: finding a room, and the lobby where everybody gets ready.
 // Names come from strangers. h() never reads text as HTML.
+import { credits } from './credits.js'
 import { DeckField, deckOptions, OWN } from './deck-field.js'
 import { Online } from './online.js'
 import { sentence } from './online-table.js'
 import { save, saved, tabStorage } from './storage.js'
 import { ask, h } from './view.js'
-
-const CREDIT = 'Unofficial fan project, not affiliated with Wizards of the Coast.'
 
 const clocks = [
   ['no time limit', null],
@@ -16,11 +15,15 @@ const clocks = [
 ]
 const speeds = [['slow', 900], ['normal', 400], ['instant', 0]]
 
-/** A page that came over http or https may be from the game server itself. */
-const servedBy = /^https?:$/.test(location.protocol) ? location.host : ''
+/** Whether others can open the address of this page, too. */
+const shared = /^https?:$/.test(location.protocol)
+/** Such a page may be from the game server itself. GitHub Pages has no game server. */
+const servedBy = shared && !/\.github\.io$/.test(location.hostname) ? location.host : ''
+/** From such a page, browsers reach only servers with a certificate, apart from some exceptions. */
+const secure = location.protocol === 'https:'
 
 export const connect = (address, key) =>
-  new Online(address, { client: 'browser page', key, secure: location.protocol === 'https:', storage: tabStorage })
+  new Online(address, { client: 'browser page', key, secure, storage: tabStorage })
 
 /** Copies text, also on pages without https, where browsers have no clipboard for pages. */
 async function copy(text) {
@@ -65,7 +68,7 @@ export function joinScreen({ modes, problem = '', onSeat }) {
   const link = new URLSearchParams(location.hash.slice(1))
   const input = (name, props) => h('input', { name, autocomplete: 'off', spellcheck: false, ...props })
   const address = input('address', {
-    size: 26, placeholder: 'such as 192.168.1.5:7777',
+    size: 26, placeholder: secure ? 'such as play.example.org' : 'such as 192.168.1.5:7777',
     value: link.get('server') ?? (link.has('room') && servedBy ? servedBy : saved('online-address') ?? servedBy),
   })
   const name = input('name', { size: 16, maxLength: 24, placeholder: 'Player', value: saved('online-name') ?? '' })
@@ -116,16 +119,17 @@ export function joinScreen({ modes, problem = '', onSeat }) {
     note,
     h('p.small', {}, 'This needs a game server, which one of you runs: ',
       h('a', { href: 'https://github.com/Xioshiva/openmagic-stack-online', target: '_blank', rel: 'noreferrer' }, 'openmagic-stack-online'),
-      '. There are no accounts. The server knows your name, your deck and what you write here.'),
-    h('p.small', {}, CREDIT))
+      '. The server knows your name, your deck and what you write here.',
+      secure && !servedBy && ' Many browsers don\'t let this page reach a server in your own network. Open the address that the server shows instead.'),
+    credits())
   // Whoever comes with a link has only to say who they are.
   if (link.has('room')) setTimeout(() => (name.value ? join : name).focus())
   return screen
 }
 
-/** A link that opens this page with the code filled in, if it came from a server. */
+/** A link that opens this page with the code filled in, if it is not a file. */
 function linkTo({ url, seat }) {
-  if (!servedBy) return null
+  if (!shared) return null
   const { host } = new URL(url)
   const link = new URL(location.href)
   link.hash = new URLSearchParams({ room: seat.room, ...(host !== servedBy && { server: host }) })
