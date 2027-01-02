@@ -352,6 +352,8 @@ await withCards(packs.real, async () => {
   }
   assert.deepEqual([...asked].sort(), ['Rest in Peace: exile it', "Wheel of Sun and Moon: put it on the bottom of its owner's library"])
   assert.equal(insteadOf('exile it'), 'Exile it')
+  assert.equal(insteadOf('Apply Rest in Peace: If anything would go to a graveyard from anywhere, exile it instead.'), 'Rest in Peace: exile it')
+  assert.equal(insteadOf('Apply Rest in Peace first'), 'Rest in Peace')
 })
 
 // Who begins, if that is not left to chance. The record of such a game goes on like any other.
