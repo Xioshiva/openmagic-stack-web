@@ -132,6 +132,10 @@ The page as one file works as well: choose **Play with others** and type the add
 - Everybody chooses a deck of this page or pastes their own list, and says that they are ready.
 - If the connection is lost, the page comes back by itself, also after you load it again. Meanwhile,
   the host can let a bot play for whoever is away.
+- **Emotes** shows the others one of eight faces for a moment, such as "Nice!" or "Good game". If somebody does too much
+  of it, switch off what they show there.
+- With a time limit, a rope burns down at whoever decides in the last 20 seconds, and then a red one for their time in
+  reserve. When that is used up, the server passes for them, and the game goes on. Without a limit, nobody has to hurry.
 - **Let a bot play for me** is for a short break. You go on yourself whenever you like.
 
 The page carries no sound. If you talk in another program meanwhile, turn on **Show others when I speak**: then
@@ -161,6 +165,7 @@ the server hands out instead.
 | `online-table.js` | A game on a server, with the same outside as the one in `game.js` |
 | `credits.js` | Whose work this is, below the start screens |
 | `lobby.js`, `online-page.js` | Draw what belongs to playing with others: rooms, names, chat |
+| `emotes.js` | The faces that players of an online game show each other |
 | `voice.js` | Measures how loud somebody speaks |
 | `decks.js` | Asks the engine about a pack: its formats, its ready-made decks, and lists that somebody pasted |
 | `guide.js` | The lessons of a first game, and when each of them comes up |

@@ -26,6 +26,25 @@ export function cardsIn({ view, after = [] }) {
   return found
 }
 
+/** The rope shows for this long at most, in milliseconds, and for no more than half of the time for one decision. */
+const ROPE = 20_000
+
+/**
+ * The end of the time of whoever decides, or null before that: {seat, spare, left, part}. Once the time for this decision is
+ * over, `spare` is true and the time in reserve runs. `left` says how long that is, and `part` how much of the rope.
+ * clock: as in an update. limit: as in the options of the room. used: milliseconds since the update.
+ */
+export function ropeOf(clock, limit, used) {
+  const { seat, free_ms: free, reserve_ms: reserve } = clock ?? {}
+  if (!limit || !Number.isInteger(seat)) return null
+  const left = free - used
+  const whole = Math.min(ROPE, limit.free_s * 500)
+  if (left > whole) return null
+  if (left > 0) return { seat, spare: false, left, part: left / whole }
+  const rest = Math.max(0, (reserve[seat] ?? 0) + left)
+  return { seat, spare: true, left: rest, part: limit.reserve_s ? Math.min(1, rest / (limit.reserve_s * 1000)) : 0 }
+}
+
 export class OnlineTable extends AnyTable {
   /**
    * online: the connection, which has a seat in a game.
