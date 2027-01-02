@@ -45,7 +45,7 @@ const landColors = { Plains: 'W', Island: 'U', Swamp: 'B', Mountain: 'R', Forest
 const title = s => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 
 /** The engine's words for a card that something would happen to, without what the question says already: "Rest in Peace: exile it". */
-export const insteadOf = text => title(text.replace(/^Apply (.+?) first\b/, '$1').replace(/: If .*? would [^,]*, /, ': ').replace(/ instead\b/, '').replace(/\.$/, ''))
+export const insteadOf = text => title(text.replace(/^Apply (.+?)(?: first)?(?=:|$)/, '$1').replace(/: If .*? would [^,]*, /, ': ').replace(/ instead\b/, '').replace(/\.$/, ''))
 
 /** Text with symbols such as {2}{G} drawn as small circles. */
 export function symbols(text) {
