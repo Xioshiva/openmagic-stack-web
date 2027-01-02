@@ -1531,8 +1531,11 @@ export class View {
     const all = this.stackItems()
     if (!all.length) return null
     return h('div.stack', { role: 'group', 'aria-label': 'Stack', title: 'Stack: spells and abilities that wait to happen' }, all.map((s, i) => {
-      const options = this.byObject.get(s.id)
-      if (options) this.drawn.add(s.id)
+      // A source of damage can be gone already. Then what is left of it here stands for it.
+      const gone = !this.byObject.has(s.id) && !this.find(s.source) && !all.some(other => other.id === s.source)
+      const id = gone ? s.source : s.id
+      const options = this.byObject.get(id)
+      if (options) this.drawn.add(id)
       // There is no room for words on a small screen.
       const words = this.small ? '' : this.wordsOf(s)
       const picture = words ? null : this.stackPicture(s)
@@ -1756,7 +1759,7 @@ export class View {
         const key = card ? `${card.card} ${card.zone} ${card.owner}` : id
         same.set(key, { card, options, count: (same.get(key)?.count ?? 0) + 1 })
       }
-      found.push(box(this.question(), [...same.values()].map(({ card, options, count }) => {
+      found.push(box(this.question(), [...same.values()].flatMap(({ card, options, count }) => {
         if (!card) return options.map(o => h('button', { onclick: () => this.table.choose(o) }, this.label(o)))
         return h('div.same', {}, this.card(card), count > 1 ? `${count} of these` : null)
       }).concat(seen.map(c => this.card(c)))))
