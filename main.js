@@ -204,7 +204,7 @@ async function startScreen() {
         for (const [i, list] of lists.entries()) {
           others.push({ name: count > 1 || me.bot ? `${called} ${i + 1}` : called, deck: await check(list, "The bot's deck"), bot })
         }
-        return { format, seed, seats: [{ ...me, deck: ours }, ...others], ...(first !== undefined && { first }) }
+        return { format, seed, seats: [{ ...me, deck: ours }, ...others], first_player: first }
       }
       await play(await deal(seed), packId, player && data.get('bot'), null, null, any && deal)
     } catch (e) {
@@ -405,8 +405,8 @@ async function play(setup, pack, guest, record = null, lessons = null, deal = nu
     async onAgain() {
       end()
       try {
-        const first = setup.first ?? setup.config?.first_player ?? undefined
-        const next = { format: setup.format, seats, ...(first !== undefined && { first }) }
+        // The setup of a kept game has it among the numbers of its format.
+        const next = { format: setup.format, seats, first_player: setup.first_player ?? setup.config?.first_player }
         const again = deal ? await deal(byChance()) : { ...next, seed: guide ? goodStart(engine, next) : byChance() }
         await play(again, pack, guest, null, guide && [...guide.seen], deal)
       } catch (e) {

@@ -324,7 +324,7 @@ await withCards(packs.real, async () => {
   const begins = ({ log }) => log.find(l => l.endsWith(' goes first'))
   for (const seed of ['1', '18446744073709551615']) {
     for (const first of [0, 1, 2]) {
-      const setup = { format: 'sixty_card', seed, seats, first }
+      const setup = { format: 'sixty_card', seed, seats, first_player: first }
       const table = new Table(engine, setup, { ...defaults, delay: 0 }, () => {})
       assert.equal(begins(table), `${seats[first].name} goes first`)
       await table.run()
