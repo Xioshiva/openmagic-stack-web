@@ -50,6 +50,10 @@ const lessons = [
     text: 'Your life stands next to your name. Everybody begins with 20, and whoever has none left has lost.',
   },
   {
+    id: 'bottom', when: m => m.table.toBottom, title: 'What a new hand costs', at: () => ['.mine .hand'],
+    text: 'You always draw seven cards, but for every new hand, one of them goes to the bottom of your library. Choose what you need the least. Nothing is final before “End mulligan”.',
+  },
+  {
     id: 'hand', when: m => m.kind === 'mulligan', title: 'Your first cards', at: () => ['.mine .hand'],
     text: ({ view, others }) => {
       const lands = view.hand.filter(c => c.now.types.includes('land'))

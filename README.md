@@ -53,6 +53,8 @@ The engine enforces the rules, so you never move cards or count life yourself.
 - **Find cards** looks through all cards by words, colours, type, cost and format, and puts them into the deck.
   In formats with a commander it can show only those that fit yours. It looks at the texts of the engine, which
   say "draw 2" where a printed card says "draw two cards"; it understands common words of both.
+- After a mulligan, **Keep this hand** lets you choose the cards for the bottom of your library. Click one again to
+  take it back. Nothing is final before **End mulligan**, and with **Back** you can still take another mulligan.
 - **Match** makes it a best of three against one opponent, in formats with sideboards. After each
   game, **Change my deck** opens your main deck and your sideboard side by side, and a click moves a card from one to
   the other. The loser says who begins the next game. Bots keep their decks. Write your sideboard below the word
@@ -115,6 +117,8 @@ The page as one file works as well: choose **Play with others** and type the add
 
 - Whoever makes the room is its host and gives its code, or the link, to the others. The host chooses the
   format and the time limit, puts bots into free seats, and starts the game.
+- Two players can play a best of three. After each game, both change their decks as in a game alone. With a time limit,
+  they have three minutes for it. Whoever is away for so long plays on with the deck from before.
 - Everybody chooses a deck of this page or pastes their own list, and says that they are ready.
 - If the connection is lost, the page comes back by itself, also after you load it again. Meanwhile,
   the host can let a bot play for whoever is away.

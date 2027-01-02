@@ -75,6 +75,12 @@ export class OnlineTable extends AnyTable {
     return room.seats[room.you]
   }
 
+  /** See Table in game.js. */
+  get freeMulligan() {
+    const { room, welcome } = this.online
+    return welcome?.formats.find(f => f.id === room.options.format)?.config?.free_mulligan
+  }
+
   /** True while a bot decides for the player. */
   get watching() {
     return this.bot !== null
@@ -100,6 +106,8 @@ export class OnlineTable extends AnyTable {
 
   /** What is new in the game. Every update is the whole state, so only the newest one gets drawn. */
   async take(update) {
+    const { match } = update
+    if (match && match.game !== this.newest?.match?.game) this.newGame(match)
     if (update.missed) this.log.push('Some lines are missing here.')
     if (update.undone) this.log.push('The server went back to a moment before this. The game goes on from there.')
     this.hear(update.events, update.seat, update.names)
@@ -217,6 +225,23 @@ export class OnlineTable extends AnyTable {
     await this.answer('choose', { option: option.index })
   }
 
+  /**
+   * Goes on with the next game of the match. deck: {main, sideboard} after sideboarding, as [name, count]. Without it,
+   * it stays the same. If the server refuses it, `error` says why.
+   */
+  async nextGame(deck = null) {
+    if (!this.nextIsMine || this.goesOn) return
+    this.goesOn = true
+    this.error = null
+    try {
+      await this.online.sideboard(deck)
+    } catch (e) {
+      this.error = sentence(e)
+    }
+    this.goesOn = false
+    this.changed()
+  }
+
   setFullControl(on) {
     this.settings.fullControl = on
     if (on) this.skip = null
@@ -226,6 +251,11 @@ export class OnlineTable extends AnyTable {
   concede() {
     // It is refused if the player is out already.
     this.online.request('concede').catch(() => {})
+  }
+
+  /** Gives up the whole match, also between two games. */
+  concedeMatch() {
+    this.online.request('concede_match').catch(() => {})
   }
 
   close() {

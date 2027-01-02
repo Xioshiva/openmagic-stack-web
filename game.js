@@ -206,6 +206,7 @@ export class AnyTable {
   /** Forgets what was only about the game before. Comes before the first events of a new one. */
   newGame({ game }) {
     this.news = null
+    this.mulligans = 0
     this.outs.clear()
     this.turnNow = 0
     this.skip = null
@@ -221,6 +222,7 @@ export class AnyTable {
     this.fresh.push(...events)
     for (const { event: e } of events) {
       if (e.type === 'turn_began') this.turnNow = e.turn
+      if (e.type === 'mulligan' && e.player === seat) this.mulligans++
       if (e.type === 'player_lost') this.outs.set(e.player, { reason: e.reason, turn: this.turnNow })
     }
     const words = ({ text, event: e }) => (e.type === 'player_lost' ? `Player ${e.player + 1} ${whyOut(e.reason)}` : text)
@@ -541,6 +543,83 @@ export class AnyTable {
     return this.answerAll(this.inOrder(top, away))
   }
 
+  /** How many mulligans the player has taken in this game, and what goes to the bottom after them: see `toBottom`. */
+  mulligans = 0
+  bottom = { question: null, ids: [] }
+
+  /** How many cards go from the hand to the bottom of the library if the player keeps it. Often the first mulligan is free. */
+  get mulliganCost() {
+    const { decision, view } = this.state
+    const { taken = this.mulligans } = kindOf(decision)[1]
+    return Math.max(0, taken - ((this.freeMulligan ?? view.players.length > 2) ? 1 : 0))
+  }
+
+  /** The player keeps their hand. If that costs cards, they choose them first. */
+  keepHand() {
+    if (!this.myTurnToChoose || this.busy) return undefined
+    if (!this.mulliganCost) return this.choose(find(this.state.decision.options, 'keep'))
+    return this.bottomIs([])
+  }
+
+  /**
+   * The cards that the player chooses for the bottom of their library after a mulligan, or null: {cards, need, chosen, back}.
+   * The engine hears of them at `endMulligan`, and never gives one back. Until then, the player can change their
+   * mind, and as long as there is a way `back`, they can also take another mulligan.
+   */
+  get toBottom() {
+    if (!this.myTurnToChoose) return null
+    const { decision, view, revision } = this.state
+    const [kind] = kindOf(decision)
+    const now = this.bottom.question === revision
+    const back = kind === 'mulligan'
+    // A game can also go on in the middle of it.
+    if (view.turn || (back ? !now : kind !== 'to_bottom')) return null
+    const hand = view.hand.map(c => c.id)
+    const cards = back ? hand : decision.options.map(objectOf)
+    if (!cards.length || !cards.every(id => hand.includes(id))) return null
+    const need = Math.min(cards.length, Math.max(1, this.mulliganCost - hand.length + cards.length))
+    return { cards, need, chosen: now ? this.bottom.ids : [], back }
+  }
+
+  bottomIs(ids) {
+    this.bottom = { question: this.state.revision, ids }
+    this.error = null
+    this.onChange(this)
+  }
+
+  /** Chooses a card for the bottom, or takes it back. If only one goes there, it takes the place of the other one. */
+  toggleBottom(id) {
+    const { cards, need, chosen } = this.toBottom ?? {}
+    if (!cards?.includes(id) || this.busy) return
+    if (chosen.includes(id)) this.bottomIs(chosen.filter(c => c !== id))
+    else if (need === 1) this.bottomIs([id])
+    else if (chosen.length < need) this.bottomIs([...chosen, id])
+  }
+
+  /** Back to the question whether to keep the hand. */
+  unkeep() {
+    if (!this.toBottom?.back || this.busy) return
+    this.bottom = { question: null, ids: [] }
+    this.error = null
+    this.onChange(this)
+  }
+
+  /** Keeps the hand without the chosen cards. */
+  endMulligan() {
+    const { need, chosen } = this.toBottom ?? {}
+    return chosen && chosen.length === need ? this.answerAll(this.withoutThese(chosen)) : undefined
+  }
+
+  * withoutThese(ids) {
+    const keep = find(this.state.decision.options, 'keep')
+    if (keep) yield keep
+    for (const id of ids) {
+      const option = this.myTurnToChoose && kindOf(this.state.decision)[0] === 'to_bottom' && this.state.decision.options.find(o => objectOf(o) === id)
+      if (!option) return
+      yield option
+    }
+  }
+
   /**
    * The combat damage that the player shares out, or null: {from, total, to, need, usual, over}. `to` are the places that
    * can get some (see placeOf), `need` says how much destroys each creature, and `usual` has the shares that most
@@ -648,7 +727,8 @@ export class Table extends AnyTable {
     } catch (e) {
       throw Object.assign(e, { refused: Boolean(record) })
     }
-    this.setup = record ? JSON.parse(record).setup : setup
+    // With the numbers of its format.
+    this.setup = JSON.parse(record ?? this.game.record()).setup
     this.bots = this.setup.seats.map(s => Boolean(s.bot))
     this.settings = settings
     this.onChange = onChange
@@ -674,6 +754,11 @@ export class Table extends AnyTable {
   /** True when a bot decides for the player. */
   get watching() {
     return this.bots[0]
+  }
+
+  /** Whether the first mulligan costs no card, or null if that depends on the number of players. */
+  get freeMulligan() {
+    return this.setup.config.free_mulligan
   }
 
   /** True when the player has to decide now. */

@@ -59,6 +59,12 @@ const isNumber = v => Number.isSafeInteger(v) && v >= 0
 const isText = v => typeof v === 'string'
 const isSeat = v => isObject(v) && ['free', 'player', 'bot'].includes(v.kind) && (v.kind === 'free' || isText(v.name))
 const isList = (v, is) => Array.isArray(v) && v.every(is)
+const isCards = v => v === undefined || isList(v, c => Array.isArray(c) && isText(c[0]) && isNumber(c[1]))
+const isDeck = v => isObject(v) && isCards(v.main) && isCards(v.sideboard)
+const isNext = v => isObject(v) && isList(v.ready, r => typeof r === 'boolean') && isNumber(v.chooser) && isDeck(v.deck) && isDeck(v.original)
+  && isList(v.free_cards, isText)
+const isMatch = v => isObject(v) && isNumber(v.best_of) && isNumber(v.game) && isList(v.wins, isNumber) && Array.isArray(v.results)
+  && (v.next === null || isNext(v.next))
 
 /** What the messages must look like so that nothing here or in a page trips over them. */
 const shapes = {
@@ -69,8 +75,9 @@ const shapes = {
   update: m => isNumber(m.game) && isNumber(m.revision) && isNumber(m.seat) && isList(m.names, isText) && isNumber(m.seen)
     && isList(m.events, isObject) && m.events.length <= m.seen && isObject(m.view) && isList(m.view.players, isObject)
     && (m.decision === null || isObject(m.decision) && isList(m.decision.options, o => isObject(o) && isText(o.text)))
+    && (!m.match || isMatch(m.match))
     && (!m.clock || isObject(m.clock) && isList(m.clock.reserve_ms, isNumber) && isNumber(m.clock.free_ms)),
-  done: m => isNumber(m.id),
+  done: m => isNumber(m.id) && (m.notes === undefined || isList(m.notes, isText)),
   error: m => isText(m.code) && isText(m.message),
   said: m => isNumber(m.seat) && isText(m.name) && isText(m.text),
   voice: m => isNumber(m.seat) && Number.isFinite(m.level),
@@ -150,7 +157,8 @@ export class Online {
    * room, said, voice, signal: as the server sent them. `voice` can also be about our own seat.
    * update: as the server sent it, but `events` holds only what we did not have yet. `missed` says how
    * many events the server left out before them, and `undone` how many we had that never
-   * happened, because the server lost them in a crash.
+   * happened, because the server lost them in a crash. In a match of several games, `match.game` tells
+   * which one it is about, and there are only events of that one.
    * problem: an error that belongs to no request, {code, message}.
    * bye: the server ended the connection, {code, message}.
    */
@@ -218,7 +226,10 @@ export class Online {
 
   // ---- Requests ----
 
-  /** Sends a request and waits for the answer. Rejects with an OnlineError. */
+  /**
+   * Sends a request and waits for the answer. Rejects with an OnlineError. After `deck` and `bot`,
+   * the answer can have `notes`: what the server guessed in the list, or left out.
+   */
   request(type, fields = {}) {
     return new Promise((resolve, reject) => {
       const id = this.nextId++
@@ -244,7 +255,15 @@ export class Online {
     return this.enter('attach', { room, key })
   }
 
-  /** The record of the last game, for replays. */
+  /**
+   * Between two games of a match: I play the next one with these lists, {main, sideboard} as in `match.next.deck`,
+   * or without them with the same deck as before.
+   */
+  sideboard(lists) {
+    return this.request('sideboard', lists && { main: lists.main ?? [], sideboard: lists.sideboard ?? [] })
+  }
+
+  /** The record of the last game or match, for replays. */
   async record() {
     return (await this.request('record'))?.record
   }
@@ -417,7 +436,7 @@ export class Online {
         if (m.you === null && this.seated) return
         this.room = m
         return this.emit('room', m)
-      case 'done': return this.settle(m.id, r => r.resolve(r.answer))
+      case 'done': return this.settle(m.id, r => r.resolve(r.answer ?? (m.notes && { notes: m.notes })))
       case 'error': {
         const problems = isList(m.problems, p => isText(p?.message)) ? m.problems : []
         const error = new OnlineError(m.code, m.message, problems)
@@ -470,8 +489,10 @@ export class Online {
   }
 
   goOn(update) {
-    const had = this.update?.game === update.game ? this.update.seen : 0
     const before = update.seen - update.events.length
+    let had = this.update?.game === update.game ? this.update.seen : 0
+    // The events of the earlier games of a match count, but they do not come again.
+    if (update.match && had < before && (!had || this.update.match?.game !== update.match.game)) had = before
     const events = update.events.slice(Math.max(0, had - before))
     this.update = { ...update, events, missed: Math.max(0, before - had), undone: Math.max(0, had - update.seen) }
     this.emit('update', this.update)
