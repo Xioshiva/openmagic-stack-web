@@ -15,7 +15,7 @@ import { packs } from './packs/index.js'
 import { isToken, tokenQuery } from './pictures.js'
 import { Sideboarding } from './sideboard.js'
 import { soundOf } from './sounds.js'
-import { printedColor } from './view.js'
+import { insteadOf, printedColor } from './view.js'
 
 await init({ module_or_path: await readFile(new URL('./engine/crates/wasm/pkg/rules_wasm_bg.wasm', import.meta.url)) })
 
@@ -333,6 +333,25 @@ await withCards(packs.real, () => {
   assert(events.some(e => e.text?.includes(' ventures into ')))
   const names = new Set(JSON.parse(engine.cardNames()))
   assert(names.has('Lost Mine of Phandelver') && names.has('Goblin Coward Parade'))
+})
+
+// Two effects that replace the graveyard: one of them happens, and the buttons say which in few words.
+await withCards(packs.real, async () => {
+  const mine = { main: [['Plains', 24], ['Forest', 10], ['Rest in Peace', 8], ['Wheel of Sun and Moon', 8], ['Savannah Lions', 10]] }
+  const seats = [{ name: 'Ann', deck: mine }, { name: 'Ben', deck: { main: [['Forest', 30], ['Grizzly Bears', 30]] }, bot: 'rules' }]
+  const asked = new Set()
+  for (let seed = 1; seed < 9 && !asked.size; seed++) {
+    const table = new Table(engine, { format: 'open', seed, seats }, { ...defaults, delay: 0, hits: false }, () => {})
+    await table.run()
+    for (let i = 0; i < 300 && table.state.decision; i++) {
+      const { decision } = table.state
+      const { options } = decision
+      if (kindOf(decision)[0] === 'instead_of_graveyard') for (const o of options) asked.add(insteadOf(table.withNames(o.text)))
+      await table.choose(options.find(o => o.choice.play_land) ?? options.find(o => o.choice.cast) ?? options.find(o => ['pass', 'keep'].includes(o.choice)) ?? options[i % options.length])
+    }
+  }
+  assert.deepEqual([...asked].sort(), ['Rest in Peace: exile it', "Wheel of Sun and Moon: put it on the bottom of its owner's library"])
+  assert.equal(insteadOf('exile it'), 'Exile it')
 })
 
 // Who begins, if that is not left to chance. The record of such a game goes on like any other.

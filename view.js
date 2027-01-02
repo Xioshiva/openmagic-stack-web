@@ -44,6 +44,9 @@ export const colorNames = { W: 'white', U: 'blue', B: 'black', R: 'red', G: 'gre
 const landColors = { Plains: 'W', Island: 'U', Swamp: 'B', Mountain: 'R', Forest: 'G' }
 const title = s => s.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
 
+/** The engine's words for a card that something would happen to, without what the question says already: "Rest in Peace: exile it". */
+export const insteadOf = text => title(text.replace(/^Apply (.+?) first\b/, '$1').replace(/: If .*? would [^,]*, /, ': ').replace(/ instead\b/, '').replace(/\.$/, ''))
+
 /** Text with symbols such as {2}{G} drawn as small circles. */
 export function symbols(text) {
   const symbol = s => h('span.symbol', { 'data-color': s[0], title: colorNames[s] ?? s }, s)
@@ -561,6 +564,7 @@ export class View {
       if (kind === 'search') return 'Take nothing'
     }
     if (choice === 'yes' && info?.cost) return `Pay ${info.cost}`
+    if (kind === 'instead_of_graveyard') return insteadOf(this.table.withNames(option.text))
     if (kind === 'command_zone') return choice === 'yes' ? 'To the command zone' : 'No'
     if (kind === 'may_cast' && choice === 'yes') return info.free ? 'Cast it for free' : 'Cast it'
     return this.table.withNames(option.text)
