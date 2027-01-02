@@ -97,6 +97,11 @@ const lessons = [
     again: m => `You can use ${namesOf(m.usable)} before the damage is dealt, or go on without it.`,
   },
   {
+    id: 'wait', when: m => m.kind === 'priority' && !m.mine && m.usable.length, title: 'You could act now', at: () => button,
+    text: m => `It is ${m.others}'s turn. The game stops here because you could use ${namesOf(m.usable)}. In a fight, it is worth the most once it is clear who blocks whom, so go on for now.`,
+    again: m => `You can keep ${namesOf(m.usable)} for a fight, and go on.`,
+  },
+  {
     id: 'land', when: m => m.lands.length, title: 'Play a land', at: m => places(m.lands),
     text: m => `Click ${namesOf(m.lands)} in your hand. You may play one land in each of your turns. It stays on the table and gives you one mana per turn, and mana pays for your cards.`,
     again: 'Play your land for this turn first.',
