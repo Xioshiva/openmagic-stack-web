@@ -22,14 +22,17 @@ export function h(tag, props = {}, ...children) {
   return el
 }
 
-/** Asks in a dialog. `answers` are pairs of a label and a value. Resolves to the value, or null without an answer. */
-export function ask(title, text, answers) {
+/**
+ * Asks in a dialog. `answers` are pairs of a label and a value. Resolves to the value, or null without an answer.
+ * usual: whether most would take the first answer, and not "Cancel".
+ */
+export function ask(title, text, answers, usual = false) {
   return new Promise(done => {
     let answer = null
     const box = h('dialog', { onclose: () => { box.remove(); done(answer) } },
       h('h2', {}, title), h('p', {}, text),
-      h('div.buttons', {}, answers.map(([label, value]) => h('button', { type: 'button', onclick: () => { answer = value; box.close() } }, label)),
-        h('button.main', { type: 'button', autofocus: true, onclick: () => box.close() }, 'Cancel')))
+      h('div.buttons', {}, answers.map(([label, value], i) => h(`button${usual && !i ? '.main' : ''}`, { type: 'button', autofocus: usual && !i, onclick: () => { answer = value; box.close() } }, label)),
+        h(`button${usual ? '' : '.main'}`, { type: 'button', autofocus: !usual, onclick: () => box.close() }, 'Cancel')))
     document.body.append(box)
     box.showModal()
   })
@@ -217,7 +220,7 @@ export class View {
     this.onOutside = e => {
       this.mouse = true
       this.pointer = e.pointerType
-      if (!e.target.closest('.menu, .can-act, .aim')) this.closeMenu()
+      if (!e.target.closest('.menu, .can-act, .can-tap, .aim')) this.closeMenu()
     }
     addEventListener('pointerdown', this.onOutside)
     this.onMove = e => { this.pointerAt = [e.clientX, e.clientY] }
@@ -242,7 +245,7 @@ export class View {
     this.onTap = ({ target }) => {
       const el = this.small && !this.dragged && target.closest('.card, .item, .link')
       // A tap on a card that the player puts in order moves it to the other place.
-      if (el && !el.matches('.can-act, .aim, .slot *')) this.read(el.dataset.id)
+      if (el && !el.matches('.can-act, .can-tap, .aim, .slot *')) this.read(el.dataset.id)
     }
     this.onHold = e => {
       this.wasHeld = false
@@ -291,6 +294,8 @@ export class View {
     const { table } = this
     this.byObject = new Map()
     this.byPlayer = new Map()
+    /** Cards that only give mana, as long as the engine pays. A click works, but they don't stand out. */
+    this.forMana = new Set()
     this.plain = []
     this.ordering = this.readOrder()
     this.sharing = this.readShares()
@@ -299,13 +304,23 @@ export class View {
     const add = (map, key, option) => map.set(key, [...(map.get(key) ?? []), option])
     const [kind] = kindOf(this.state.decision)
     for (const option of this.state.decision.options) {
-      // Tapping for mana early is only useful when paying by hand.
-      if (kind === 'priority' && table.settings.autoPay && option.choice.tap_for_mana) continue
       if (kind === 'first_turn') this.plain.push(option)
       else if (objectOf(option) !== undefined) add(this.byObject, objectOf(option), option)
       else if (playerOf(option) !== undefined) add(this.byPlayer, playerOf(option), option)
       else this.plain.push(option)
     }
+    if (kind !== 'priority' || !table.settings.autoPay) return
+    for (const [id, options] of this.byObject) if (options.every(o => o.choice.tap_for_mana)) this.forMana.add(id)
+  }
+
+  /** Whether the player can do something with this card that is worth showing. */
+  canUse(id) {
+    return this.byObject.has(id) && !this.forMana.has(id)
+  }
+
+  /** Whether there is any such card. */
+  get canUseSome() {
+    return this.byObject.size > this.forMana.size
   }
 
   /**
@@ -344,11 +359,26 @@ export class View {
   /** Whether an option uses only a part of a card or has a special price, so nobody should pick it by accident. */
   unusual(option) {
     const way = this.way(option)
+    // Some lands cost life, and some things are gone afterwards.
+    if (option.choice.tap_for_mana) return !option.text.startsWith('Tap ') || option.text.includes(' lose ')
     return Boolean(way ? way.by || way.side : option.choice.play_land_as)
   }
 
+  /** The question before a commander leaves the command zone, or null for everything else. */
+  commanderAsk(option) {
+    const way = this.way(option)
+    const card = way && this.find(way.object)
+    if (!card?.commander || card.zone !== 'command') return null
+    const casts = this.state.view.players.flatMap(p => p.commanders).find(c => c.object === card.id)?.casts
+    const before = { 1: 'once', 2: 'twice' }[casts] ?? `${casts} times`
+    return [`Cast ${way.name || this.nameOf(card.id)}?`, symbols(`From the command zone${way.by ? ` with ${way.by}` : ''} for ${way.price}.${casts ? ` It costs {${2 * casts}} more because you cast it ${before} before.` : ''}`)]
+  }
+
   /** Uses a card, which also closes the pile that the player was looking through. */
-  use(option) {
+  async use(option) {
+    const question = this.commanderAsk(option)
+    // The game can go on behind the question, for example without a connection.
+    if (question && !(await ask(...question, [['Cast', true]], true) && this.state.decision?.options.includes(option))) return
     this.open = null
     if (this.table.fightAsked) this.table.toggleFight(option)
     else this.table.choose(option)
@@ -465,9 +495,9 @@ export class View {
         const top = view.stack.at(-1)
         if (top && top.controller !== view.viewer) {
           const at = top.targets.length ? ` on ${listed(top.targets.map(t => this.targetName(t)))}` : ''
-          return `${names[top.controller]} is using ${top.name}${at}.${this.byObject.size ? ' Respond?' : ''}`
+          return `${names[top.controller]} is using ${top.name}${at}.${this.canUseSome ? ' Respond?' : ''}`
         }
-        const hint = this.byObject.size ? `Click a highlighted card to use it${this.small ? ', hold it to read it' : ''}.` : 'You have nothing to use now.'
+        const hint = this.canUseSome ? `Click a highlighted card to use it${this.small ? ', hold it to read it' : ''}.` : 'You have nothing to use now.'
         return `${view.active === view.viewer ? 'Your move.' : `${names[view.active]}'s turn.`} ${hint}`
       }
       case 'choose_mode': return `Choose a mode${forSpell}.`
@@ -953,20 +983,20 @@ export class View {
     const closed = label === 'Library'
     const top = cards.at(-1)
     const picture = top && this.picture(top)
-    const usable = cards.some(c => this.byObject.has(c.id))
+    const clickable = cards.some(c => this.byObject.has(c.id))
     const [kind] = this.state.decision ? kindOf(this.state.decision) : []
     // In other decisions such cards are shown in a window of their own.
     if (kind === 'priority') for (const c of cards) this.drawn.add(c.id)
     const face = !count ? null : picture ? this.image(picture) : top ? h(`span.plain.${colorClass(top)}`, {}, top.now.name) : h('span.back')
     const inside = [h('span.lying', {}, face), h('b', {}, count), h('small', {}, label)]
     const onmouseenter = e => top && this.lookAt(e, top.id)
-    if (closed && !usable) return h('div.pile-zone', { title: `${label}: ${count} cards`, onmouseenter }, inside)
+    if (closed && !clickable) return h('div.pile-zone', { title: `${label}: ${count} cards`, onmouseenter }, inside)
     const single = closed || (label === 'Command' && count === 1)
-    const el = h(`button.pile-zone${usable ? '.can-act' : ''}`, {
+    const el = h(`button.pile-zone${cards.some(c => this.canUse(c.id)) ? '.can-act' : ''}`, {
       title: closed ? 'Use the top card' : `Look at ${label.toLowerCase()}`, disabled: !count, 'data-id': single ? top.id : '',
       onmouseenter,
       onclick: () => {
-        if (single && usable) return this.pick(this.byObject.get(top.id), el)
+        if (single && clickable) return this.pick(this.byObject.get(top.id), el)
         this.open = { seat, label }
         this.draw(this.table)
       },
@@ -1030,8 +1060,9 @@ export class View {
     const mine = card.now.controller === view.viewer
     const away = this.phasedOut(card)
     const down = this.bottoming?.chosen.includes(card.id)
-    const usable = options || (this.bottoming && onclick)
-    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', usable && 'can-act', away && 'away', down && 'leaving']
+    const forMana = this.forMana.has(card.id)
+    const usable = options ? !forMana : this.bottoming && onclick
+    const classes = ['card', picture ? 'pic' : colorClass(card), card.tapped && 'tapped', attack && (mine ? 'attacking' : 'attacking.down'), blocks && 'blocking', usable && 'can-act', forMana && 'can-tap', away && 'away', down && 'leaving']
     const counters = Object.entries(card.counters).filter(([k]) => k !== 'loyalty' && k !== 'defense')
     const onTable = card.zone === 'battlefield'
     const state = [attack ? 'attacks' : null, blocks ? 'blocks' : null, card.tapped ? 'tapped' : null, away ? 'phased out' : null, down ? 'goes to the bottom' : null, card.damage ? `${card.damage} damage` : null]
@@ -1480,7 +1511,7 @@ export class View {
       h('div.cards', {}, body))
     const found = []
     // Drawn anew here: a pile only shows its top card.
-    const elsewhere = [...this.byObject].filter(([id]) => !this.drawn.has(id))
+    const elsewhere = [...this.byObject].filter(([id]) => !this.drawn.has(id) && !this.forMana.has(id))
     // What the player looks at as well, without a choice of it.
     const [kind] = this.state.decision && this.table.myTurnToChoose ? kindOf(this.state.decision) : []
     const seen = ['pick', 'look', 'choose_pile', 'may'].includes(kind) ? view.looking_at.filter(c => !this.drawn.has(c.id) && !this.byObject.has(c.id)) : []
