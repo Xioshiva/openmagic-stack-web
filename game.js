@@ -838,7 +838,7 @@ export class Table extends AnyTable {
    * resolves to {option, why, problem}: the index of an option or null, and texts for the log.
    * `guest.close()`, if there is one, is called when the player leaves.
    * record: what `game.record()` of another table gave, to go on with that game. It holds the setup too.
-   * Only the same engine with the same cards takes it. Otherwise this throws an error with `refused`.
+   * The same version of the engine takes it, if the cards still lead to the same place. Otherwise this throws an error with `refused`.
    */
   constructor(engine, setup, settings, onChange, guests = {}, record = null) {
     super()
