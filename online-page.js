@@ -484,7 +484,7 @@ class VoiceBox {
     const problem = whyNot()
     this.switch = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': false, disabled: Boolean(problem), onclick: () => this.toggle() }, h('i'), 'Show others when I speak')
     this.problem = h('p.problem', { role: 'alert' })
-    this.key = h('div.key', { hidden: true }, h('button.quiet', { type: 'button', onclick: () => this.showKey() }, 'Key for a voice program'))
+    this.key = h('div.key', { hidden: true }, h('button.quiet', { type: 'button', onclick: () => this.showKey() }, 'Key for Discord'))
     this.element = h('section.voice', {}, this.switch,
       h('p.small', {}, 'Nobody hears you through this page. It is for people who talk in another program meanwhile, and shows everybody here who is speaking. Only a number for how loud you are leaves your browser, never the sound.'),
       problem ? h('p.small', {}, problem) : null, this.problem, this.key)
@@ -528,8 +528,8 @@ class VoiceBox {
       const all = { Server: this.online.url, Room: this.online.seat.room, Key: key }
       const text = Object.entries(all).map(([name, value]) => `${name}: ${value}`).join('\n')
       this.key.replaceChildren(
-        h('p.small', {}, 'For a program of yours, such as a Discord bot, that hears the voice channel and tells the server who speaks. Show the key to nobody else. A new one turns this one out.'),
-        h('textarea', { readOnly: true, rows: 3, value: text, 'aria-label': 'For the voice program', onfocus: e => e.target.select() }),
+        h('p.small', {}, 'For a Discord bot of yours that hears the voice channel and tells the server who speaks. In Discord, type /listen and paste all of this into "key". Show it to nobody else. A new one turns this one out.'),
+        h('textarea', { readOnly: true, rows: 3, value: text, 'aria-label': 'For the Discord bot', onfocus: e => e.target.select() }),
         h('div.buttons', {}, copyButton('Copy', () => text), h('button.quiet', { type: 'button', onclick: () => this.showKey() }, 'New key')))
       refocus(this.key.querySelector('button'))
     } catch (e) {
